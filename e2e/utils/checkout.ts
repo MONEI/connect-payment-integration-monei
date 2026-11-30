@@ -26,6 +26,20 @@ export async function openCheckout(
   expect(config.status(), 'The real commercetools Session loads').toBe(200);
 }
 
+/**
+ * Sends `countryCode` with monei.js's account-mode payment-methods request. Without a country,
+ * MONEI locates the buyer by IP and offers Bizum only to buyers in Spain, so a CI runner
+ * elsewhere would never see the Bizum button.
+ */
+export async function locateBuyer(page: Page, country = 'ES') {
+  await page.route(/\/client-payment-methods\?/, async (route) => {
+    const url = new URL(route.request().url());
+    if (!url.searchParams.has('accountId')) return route.continue();
+    url.searchParams.set('countryCode', country);
+    await route.continue({ url: url.toString() });
+  });
+}
+
 export const cardFrame = (page: Page) =>
   page.frameLocator('#monei-card-input iframe[title="monei_card_input"]');
 

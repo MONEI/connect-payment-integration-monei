@@ -83,6 +83,7 @@ During rotation, set `MONEI_SIGNING_SECRET` to a comma-separated list with the n
 
 - The connector does not automatically sync captures or refunds from the MONEI Dashboard. Capture and refund connector payments only through commercetools.
 - MONEI sends no callback for `EXPIRED`. An expired authorization or pending payment can keep its previous state in commercetools until the processor checks the payment again.
+- MONEI finds the buyer's country from the IP address. It shows Bizum only to buyers in Spain.
 - Use currencies with two decimal places. The processor sends the cart amount in minor units.
 - If the result of a payment creation request is unknown and commercetools has no transaction, the connector blocks retries for two hours. After that, a retry logs the missing transaction and continues. Check the payment in MONEI before you take payment again.
 - Look for the processor warning `Paid cart has no order`. Check the payment and the cart before you complete the order.

@@ -2,6 +2,7 @@ import { expect } from '@playwright/test';
 import {
   createdPayment,
   expectPaymentResult,
+  locateBuyer,
   openCheckout,
   paymentCreation,
 } from '../utils/checkout';
@@ -9,6 +10,7 @@ import { expectCartPayments, expectTransactions, row, test } from '../utils/ct';
 import { expectMoneiPayment } from '../utils/monei';
 
 test('Bizum pays with the sandbox phone', { tag: '@sale' }, async ({ checkout, ct, page }) => {
+  await locateBuyer(page, 'ES');
   await openCheckout(page, checkout, 'bizum');
   await page.frameLocator('iframe[title="monei_bizum_button"]').getByTestId('bizum-button').click();
   const modal = page.frameLocator('iframe[title="monei_bizum"]');
