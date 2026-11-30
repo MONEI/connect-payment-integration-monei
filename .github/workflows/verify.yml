@@ -48,3 +48,20 @@ jobs:
 
       - name: Lint
         run: npm run lint
+
+  # Fork and Dependabot pull requests run without repository secrets.
+  e2e:
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
+    needs: verify
+    uses: ./.github/workflows/e2e.yaml
+    secrets:
+      CTP_PROJECT_KEY: ${{ secrets.CTP_PROJECT_KEY }}
+      CTP_REGION: ${{ secrets.CTP_REGION }}
+      CTP_AUTH_URL: ${{ secrets.CTP_AUTH_URL }}
+      CTP_API_URL: ${{ secrets.CTP_API_URL }}
+      CTP_CLIENT_ID: ${{ secrets.CTP_CLIENT_ID }}
+      CTP_CLIENT_SECRET: ${{ secrets.CTP_CLIENT_SECRET }}
+      MONEI_TEST_PK_KEY: ${{ secrets.MONEI_TEST_PK_KEY }}
