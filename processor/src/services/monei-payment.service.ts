@@ -273,10 +273,20 @@ export class MoneiPaymentService extends AbstractPaymentService {
         return operationResult(id, false, 'This payment has already been captured.');
       }
       if (status === 'SUCCEEDED' && !payment.transactions.some(({ type }) => type === 'Charge')) {
-        log.error('Payment captured at MONEI but unrecorded in commercetools. Check the MONEI dashboard.', {
-          ctPaymentId: payment.id,
-          moneiPaymentId: id,
+        const row = {
+          type: 'Charge',
+          state: 'Success',
+          interactionId: `${id}:capture:${randomUUID()}`,
+          amount: { centAmount: moneiPayment.amount, currencyCode: moneiPayment.currency },
+        } as const;
+        const { applied } = await writeTransactions(payment.id, (current) => {
+          if (current.transactions.some(({ type }) => type === 'Charge')) return [];
+          return operationTransactionActions(current, row);
         });
+        if (applied) {
+          log.warn('Recorded a capture already completed at MONEI.', { ctPaymentId: payment.id, moneiPaymentId: id });
+        }
+        return operationResult(id, false, 'This payment has already been captured.');
       }
       if (status !== 'AUTHORIZED') return operationResult(id, false, 'The payment must be authorized to capture.');
 
@@ -292,7 +302,22 @@ export class MoneiPaymentService extends AbstractPaymentService {
       const result = await this.callMoneiOperation(operation, () =>
         this.moneiClient.payments.capture(id, { amount: amount.centAmount }, options),
       );
-      const success = result.payment?.status === 'SUCCEEDED';
+      const captured = result.payment;
+      if (result.refetched && captured?.status === 'SUCCEEDED' && captured.amount !== amount.centAmount) {
+        // commercetools transaction amounts are immutable. Settle the provisional row and record the actual charge atomically.
+        const confirmed = {
+          ...row,
+          interactionId: `${id}:capture:${randomUUID()}`,
+          amount: { centAmount: captured.amount, currencyCode: captured.currency },
+          state: 'Success',
+        } as const;
+        await writeTransactions(payment.id, (current) => [
+          ...operationTransactionActions(current, { ...row, state: 'Failure' }),
+          ...operationTransactionActions(current, confirmed),
+        ]);
+        return operationResult(id, true);
+      }
+      const success = captured?.status === 'SUCCEEDED';
       await this.writeOperationTransaction(payment.id, { ...row, state: success ? 'Success' : 'Failure' });
       return operationResult(id, success);
     });

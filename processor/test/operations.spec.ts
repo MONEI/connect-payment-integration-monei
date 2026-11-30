@@ -217,7 +217,25 @@ describe('Task 11 payment operations', () => {
     expect(statesAndAmounts('Charge')).toEqual([['Success', 60]]);
   });
 
-  test('uses SUCCEEDED on the one re-fetch to avoid recording a timed-out capture as Failure', async () => {
+  test.each([
+    { failure: 'a 503 response', error: apiError(503) },
+    { failure: 'a timeout', error: new Error('MONEI timed out') },
+  ])('records only the re-fetched MONEI amount as a successful capture after $failure', async ({ error }) => {
+    getMonei.mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ ...snapshot, status: 'SUCCEEDED', amount: 60 });
+    captureMonei.mockRejectedValueOnce(error);
+
+    await expect(capture(80)).resolves.toEqual(approved);
+
+    expect(getMonei).toHaveBeenCalledTimes(2);
+    expect(captureMonei).toHaveBeenCalledExactlyOnceWith(moneiId, { amount: 80 }, expect.any(Object));
+    expect(statesAndAmounts('Charge')).toEqual([
+      ['Failure', 80],
+      ['Success', 60],
+    ]);
+    expect(writePayment()).toHaveBeenCalledTimes(2);
+  });
+
+  test('settles the original row when a capture timeout re-fetch confirms the requested amount', async () => {
     getMonei.mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ ...snapshot, status: 'SUCCEEDED', amount: 60 });
     captureMonei.mockRejectedValueOnce(new Error('MONEI timed out'));
 
@@ -227,15 +245,16 @@ describe('Task 11 payment operations', () => {
     expect(statesAndAmounts('Charge')).toEqual([['Success', 60]]);
   });
 
-  test('refuses an external capture with no Charge row instead of inventing a captured amount', async () => {
+  test('records an untracked MONEI capture at its actual amount and refuses the new capture', async () => {
     snapshot = { ...snapshot, status: 'SUCCEEDED', amount: 60 };
 
     await expect(capture(50)).resolves.toMatchObject(rejected);
 
     expect(captureMonei).not.toHaveBeenCalled();
-    expect(writePayment()).not.toHaveBeenCalled();
-    expect(rows('Charge')).toEqual([]);
-    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Check the MONEI dashboard'), {
+    expect(writePayment()).toHaveBeenCalledTimes(1);
+    expect(statesAndAmounts('Charge')).toEqual([['Success', 60]]);
+    expect(rows('Charge')[0].interfaceId).toBeUndefined();
+    expect(log.warn).toHaveBeenCalledWith('Recorded a capture already completed at MONEI.', {
       ctPaymentId: paymentId,
       moneiPaymentId: moneiId,
     });
