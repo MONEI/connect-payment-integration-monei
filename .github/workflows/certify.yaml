@@ -20,6 +20,13 @@ jobs:
           node-version-file: .nvmrc
           check-latest: true
 
+      # Certification needs a Git tag that stays fixed during the review, never a branch.
+      - name: Require a release tag
+        if: github.ref_type != 'tag'
+        run: |
+          echo "::error::Run this workflow on a release tag (for example v1.0.0-rc.1), not on a branch."
+          exit 1
+
       - name: Certify
         env:
           CLIENT_ID: ${{ secrets.PUBLIC_CONNECTOR_CLIENT_ID }}

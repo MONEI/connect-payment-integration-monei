@@ -33,6 +33,11 @@ export abstract class BaseComponent implements PaymentComponent {
   abstract submit(opts: { storePaymentDetails?: boolean }): Promise<void>;
 
   async destroy(): Promise<void> {
+    this.release();
+  }
+
+  /** Releases the MONEI component and the wrapper of the current mount, if any. */
+  protected release(): void {
     const { component, wrapper } = this;
     this.component = undefined;
     this.wrapper = undefined;
@@ -83,6 +88,8 @@ export abstract class BaseComponent implements PaymentComponent {
   protected mountWrapper(selector: string, markup: string): HTMLElement {
     const container = document.querySelector<HTMLElement>(selector);
     if (!container) throw new Error(`Mount target not found: ${selector}`);
+    // A second mount on the same instance releases the first one, so destroy() later frees everything.
+    this.release();
     const wrapper = document.createElement("div");
     wrapper.className = styles.wrapper;
     wrapper.innerHTML = markup;

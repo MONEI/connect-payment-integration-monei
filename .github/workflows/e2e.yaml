@@ -84,14 +84,18 @@ jobs:
       - name: Run Playwright
         run: make e2e
 
+      # GitHub's log masks do not apply to artifacts. Close the tunnel first, in its own step.
+      - name: Close the tunnel
+        id: tunnel
+        if: always()
+        run: bash -c 'source e2e/scripts/lib.sh && compose down --volumes --remove-orphans'
+
       - name: Stop the E2E stack
-        id: stop
         if: always()
         run: make e2e-stop
 
-      # GitHub's log masks do not apply to artifacts. Wait for teardown to close the tunnel.
       - name: Upload the report and traces
-        if: failure() && steps.stop.outcome == 'success'
+        if: failure() && steps.tunnel.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report

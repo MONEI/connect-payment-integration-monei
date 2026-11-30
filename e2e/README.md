@@ -1,6 +1,6 @@
 # Local end-to-end smoke tests
 
-The suite runs the processor and the Vite storefront in Docker against a real commercetools test project and the MONEI sandbox. It needs Node.js from [`.nvmrc`](../.nvmrc), Docker Compose v2 or later, and Chromium's system dependencies. `make e2e` installs the pinned Playwright package and its Chromium browser.
+The suite runs the processor and the Vite storefront in Docker against a real commercetools test project and the MONEI sandbox. It needs Node.js from [`.nvmrc`](../.nvmrc), Docker Compose 2.24.0 or later (for `env_file.required`), and Chromium's system dependencies. `make e2e` installs the pinned Playwright package and its Chromium browser.
 
 Copy [`.env.example`](.env.example) to `.env` in this directory. Set the commercetools regional hosts and project key, an Admin API client for the test project, and the MONEI sandbox partner key. The suite uses the same Admin client for the processor and fixture scripts.
 
