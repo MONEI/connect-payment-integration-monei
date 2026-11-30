@@ -54,7 +54,7 @@ deployAs:
           description: Fallback URL the shopper returns to after a redirect (Bizum, 3DS challenge) when neither the enabler nor the commercetools session provides one
           required: false
         - key: STORED_PAYMENT_METHODS_ENABLED
-          description: Enables storing cards and processing recurring carts when set to "true". Defaults to "false".
+          description: Keep this set to "false". This version does not support stored cards or recurring payments.
           required: false
         - key: STORED_PAYMENT_METHODS_PAYMENT_INTERFACE
           description: The payment method payment interface value used in the commercetools payment methods. Default value is "monei".
