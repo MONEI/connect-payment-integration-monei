@@ -31,10 +31,10 @@ export default defineConfig({
     }),
   ],
   build: {
-    outDir: resolve(__dirname, "public"),
+    outDir: resolve(import.meta.dirname, "public"),
     lib: {
       // Could also be a dictionary or array of multiple entry points
-      entry: resolve(__dirname, "src/main.ts"),
+      entry: resolve(import.meta.dirname, "src/main.ts"),
       name: "Enabler",
       formats: ["es", "umd"],
       // the proper extensions will be added

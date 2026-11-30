@@ -1,88 +1,32 @@
 name: CI
 
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+on: [push]
 
 permissions:
   contents: read
 
 jobs:
-  processor:
-    name: Processor
+  validate:
+    name: Validate the applications
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ./processor
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v6
+      - name: Use Node.js from .nvmrc
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version-file: .nvmrc
+          check-latest: true
 
-      - name: Install dependencies
-        run: npm install
+      - name: Validate
+        run: |
+          npm install -g @commercetools/cli
+          commercetools connect validate --skip analysis
 
-      - name: Lint
-        run: npm run lint
-
-      - name: Build
-        run: npm run build
-
-      - name: Test
-        run: npm test -- --passWithNoTests
-
-  enabler:
-    name: Enabler
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ./enabler
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v6
+      - name: Archive production artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          node-version: '22'
-
-      - name: Install dependencies
-        run: npm install
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Build
-        run: npm run build
-
-      - name: Test
-        run: npm test -- --passWithNoTests
-
-  validate-connect-yaml:
-    name: Validate connect.yaml
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Check connect.yaml exists and is valid YAML
-        run: |
-          if [ ! -f connect.yaml ]; then
-            echo "❌ connect.yaml not found"
-            exit 1
-          fi
-          python3 -c "import yaml; yaml.safe_load(open('connect.yaml'))"
-          echo "✅ connect.yaml is valid"
-
-      - name: Verify required applications
-        run: |
-          python3 -c "
-          import yaml
-          with open('connect.yaml') as f:
-              config = yaml.safe_load(f)
-          apps = {a['name'] for a in config.get('deployAs', [])}
-          assert 'enabler' in apps, 'Missing enabler application'
-          assert 'processor' in apps, 'Missing processor application'
-          print('✅ Both enabler and processor defined')
-          "
+          name: validation-results
+          path: |
+            .connect

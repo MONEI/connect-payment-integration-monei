@@ -22,6 +22,7 @@ export class MoneiDropin implements DropinComponent {
   private card: Card;
   private bizum: Bizum;
   private selected: "card" | "bizum" = "card";
+  private wrapper?: HTMLElement;
 
   constructor(
     private baseOptions: BaseOptions,
@@ -34,24 +35,38 @@ export class MoneiDropin implements DropinComponent {
   async mount(selector: string): Promise<void> {
     const container = document.querySelector<HTMLElement>(selector);
     if (!container) throw new Error(`Mount target not found: ${selector}`);
+    const wrapper = document.createElement("div");
+    this.wrapper = wrapper;
     const bizumAvailable = await this.bizum.isAvailable();
-    container.insertAdjacentHTML(
-      "afterbegin",
-      `<div class="${styles.wrapper}" id="monei-dropin">
-         <label><input type="radio" name="monei-method" value="card" checked> Card</label>
+    if (this.wrapper !== wrapper) return;
+    wrapper.id = "monei-dropin";
+    wrapper.className = styles.wrapper;
+    wrapper.innerHTML = `<label><input type="radio" name="monei-method" value="card" checked> Card</label>
          <div id="monei-dropin-card"></div>
-         ${bizumAvailable ? `<label><input type="radio" name="monei-method" value="bizum"> Bizum</label><div id="monei-dropin-bizum" class="${styles.hidden}"></div>` : ""}
-       </div>`,
-    );
+         ${bizumAvailable ? `<label><input type="radio" name="monei-method" value="bizum"> Bizum</label><div id="monei-dropin-bizum" class="${styles.hidden}"></div>` : ""}`;
+    container.prepend(wrapper);
     await this.card.mount("#monei-dropin-card");
+    if (this.wrapper !== wrapper) return;
     if (bizumAvailable) await this.bizum.mount("#monei-dropin-bizum");
-    container.querySelectorAll<HTMLInputElement>('input[name="monei-method"]').forEach((input) =>
+    wrapper.querySelectorAll<HTMLInputElement>('input[name="monei-method"]').forEach((input) =>
       input.addEventListener("change", () => {
         this.selected = input.value as "card" | "bizum";
-        container.querySelector("#monei-dropin-card")?.classList.toggle(styles.hidden, this.selected !== "card");
-        container.querySelector("#monei-dropin-bizum")?.classList.toggle(styles.hidden, this.selected !== "bizum");
+        wrapper.querySelector("#monei-dropin-card")?.classList.toggle(styles.hidden, this.selected !== "card");
+        wrapper.querySelector("#monei-dropin-bizum")?.classList.toggle(styles.hidden, this.selected !== "bizum");
       }),
     );
+  }
+
+  async destroy(): Promise<void> {
+    const wrapper = this.wrapper;
+    if (!wrapper) return;
+    this.wrapper = undefined;
+    this.selected = "card";
+    try {
+      await Promise.all([this.card.destroy(), this.bizum.destroy()]);
+    } finally {
+      wrapper.remove();
+    }
   }
 
   async submit(): Promise<void> {

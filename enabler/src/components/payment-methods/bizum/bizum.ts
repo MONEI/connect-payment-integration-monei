@@ -1,6 +1,5 @@
 import { ComponentOptions, PaymentComponent, PaymentComponentBuilder } from "../../../payment-enabler/payment-enabler";
 import type { BaseOptions } from "../../../payment-enabler/payment-enabler-monei";
-import type { MoneiComponent } from "../../../monei/types";
 import { BaseComponent } from "../../base";
 import buttonStyles from "../../../style/button.module.scss";
 import styles from "../../../style/style.module.scss";
@@ -21,8 +20,6 @@ export class BizumBuilder implements PaymentComponentBuilder {
  *    answers with a redirectUrl; the shopper comes back to the return URL and the enabler reports the outcome.
  */
 export class Bizum extends BaseComponent {
-  private button?: MoneiComponent;
-
   constructor(baseOptions: BaseOptions, componentOptions: ComponentOptions) {
     super("bizum", baseOptions, componentOptions);
   }
@@ -33,17 +30,14 @@ export class Bizum extends BaseComponent {
   }
 
   async mount(selector: string): Promise<void> {
-    const container = this.resolveContainer(selector);
-    container.insertAdjacentHTML(
-      "afterbegin",
-      `<div class="${styles.wrapper}">
-         <div id="monei-bizum-button"></div>
-         ${this.showPayButton ? `<button type="button" id="monei-bizum-pay" class="${buttonStyles.button} ${buttonStyles.fullWidth} ${styles.submitButton}">Pay with Bizum</button>` : ""}
-       </div>`,
+    const wrapper = this.mountWrapper(
+      selector,
+      `<div id="monei-bizum-button"></div>
+         ${this.showPayButton ? `<button type="button" id="monei-bizum-pay" class="${buttonStyles.button} ${buttonStyles.fullWidth} ${styles.submitButton}">Pay with Bizum</button>` : ""}`,
     );
 
     if (this.showPayButton) {
-      container.querySelector("#monei-bizum-pay")?.addEventListener("click", async (e) => {
+      wrapper.querySelector("#monei-bizum-pay")?.addEventListener("click", async (e) => {
         e.preventDefault();
         await this.submit(await this.beforeSubmit());
       });
@@ -52,7 +46,8 @@ export class Bizum extends BaseComponent {
 
     // Request-to-pay button rendered by MONEI.js; needs the amount up front.
     const amount = await this.base.processor.getPaymentAmount();
-    this.button = this.base.monei.Bizum({
+    if (this.wrapper !== wrapper) return;
+    this.component = this.base.monei.Bizum({
       accountId: this.base.accountId,
       sessionId: this.base.sessionId,
       amount: amount.centAmount,
@@ -67,7 +62,7 @@ export class Bizum extends BaseComponent {
       },
       onError: (error) => this.base.onError(error),
     });
-    this.button.render(container.querySelector<HTMLElement>("#monei-bizum-button")!);
+    this.component.render(wrapper.querySelector<HTMLElement>("#monei-bizum-button")!);
   }
 
   /** Redirect flow: no token, the processor returns MONEI's redirectUrl. */

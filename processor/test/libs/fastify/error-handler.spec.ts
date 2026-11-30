@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import Fastify, { FastifyError, type FastifyInstance } from 'fastify';
 import { errorHandler } from '../../../src/libs/fastify/error-handler';
 import { ErrorAuthErrorResponse, Errorx, ErrorxAdditionalOpts } from '@commercetools/connect-payments-sdk';
@@ -17,33 +17,7 @@ describe('error-handler', () => {
     await fastify.close();
   });
 
-  test('errox error', async () => {
-    fastify.get('/', () => {
-      throw new Errorx({
-        code: 'ErrorCode',
-        message: 'someMessage',
-        httpErrorStatus: 404,
-      });
-    });
-
-    const response = await fastify.inject({
-      method: 'GET',
-      url: '/',
-    });
-
-    expect(response.json()).toStrictEqual({
-      message: 'someMessage',
-      statusCode: 404,
-      errors: [
-        {
-          code: 'ErrorCode',
-          message: 'someMessage',
-        },
-      ],
-    });
-  });
-
-  test('errox with fields', async () => {
+  test('preserves the HTTP status and public fields of an Errorx', async () => {
     fastify.get('/', () => {
       throw new Errorx({
         code: 'ErrorCode',
@@ -60,6 +34,7 @@ describe('error-handler', () => {
       url: '/',
     });
 
+    expect(response.statusCode).toBe(404);
     expect(response.json()).toStrictEqual({
       message: 'someMessage',
       statusCode: 404,
@@ -73,7 +48,7 @@ describe('error-handler', () => {
     });
   });
 
-  test('general error', async () => {
+  test('returns a generic 500 when an unexpected error contains internal details', async () => {
     fastify.get('/', () => {
       throw new Error('some message goes here');
     });
@@ -83,6 +58,7 @@ describe('error-handler', () => {
       url: '/',
     });
 
+    expect(response.statusCode).toBe(500);
     expect(response.json()).toStrictEqual({
       message: 'Internal server error.',
       statusCode: 500,
@@ -95,7 +71,7 @@ describe('error-handler', () => {
     });
   });
 
-  test('Fastify error with missing required field', async () => {
+  test('identifies a missing required field in the HTTP 400 response', async () => {
     const validationError: FastifySchemaValidationError = {
       keyword: 'required',
       instancePath: 'instancePath/domain/value',
@@ -119,6 +95,7 @@ describe('error-handler', () => {
       method: 'GET',
       url: '/',
     });
+    expect(response.statusCode).toBe(400);
     expect(response.json()).toStrictEqual({
       message: 'A value is required for field dummy-field.',
       statusCode: 400,
@@ -132,7 +109,7 @@ describe('error-handler', () => {
     });
   });
 
-  test('ErrorAuthErrorResponse', async () => {
+  test('includes OAuth error fields in the HTTP 401 response', async () => {
     const opts: ErrorxAdditionalOpts = {
       privateFields: {},
       privateMessage: '',
@@ -150,6 +127,7 @@ describe('error-handler', () => {
       method: 'GET',
       url: '/',
     });
+    expect(response.statusCode).toBe(401);
     expect(response.json()).toStrictEqual({
       message: 'someMessage',
       statusCode: 401,

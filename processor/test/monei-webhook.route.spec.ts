@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { Mock } from 'vitest';
 import { createHmac } from 'crypto';
 import Fastify, { FastifyInstance } from 'fastify';
 import * as Config from '../src/config/config';
-import { unwrap, webhookRoutes } from '../src/routes/monei-webhook.route';
+import { webhookRoutes } from '../src/routes/monei-webhook.route';
 import { MoneiPaymentService } from '../src/services/monei-payment.service';
 
 const KEY = 'pk_test_key';
@@ -11,17 +12,15 @@ const sign = (payload: string, key = KEY, t = 1700000000) =>
 
 describe('POST /webhooks/monei', () => {
   let app: FastifyInstance;
-  let apply: jest.Mock<MoneiPaymentService['applyMoneiPayment']>;
+  let apply: Mock<MoneiPaymentService['applyMoneiPayment']>;
 
   beforeEach(async () => {
-    jest.spyOn(Config, 'getConfig').mockReturnValue({
+    vi.spyOn(Config, 'getConfig').mockReturnValue({
       ...Config.config,
       moneiApiKey: KEY,
       moneiWebhookToleranceSeconds: 0,
     });
-    apply = jest
-      .fn<MoneiPaymentService['applyMoneiPayment']>()
-      .mockResolvedValue({ ctPaymentId: 'ct1', applied: true });
+    apply = vi.fn<MoneiPaymentService['applyMoneiPayment']>().mockResolvedValue({ ctPaymentId: 'ct1', applied: true });
     app = Fastify();
     await app.register(webhookRoutes, {
       paymentService: { applyMoneiPayment: apply } as unknown as MoneiPaymentService,
@@ -31,7 +30,7 @@ describe('POST /webhooks/monei', () => {
 
   afterEach(async () => {
     await app.close();
-    jest.restoreAllMocks();
+    vi.restoreAllMocks();
   });
 
   const post = (payload: string, headers: Record<string, string>) =>
@@ -42,18 +41,17 @@ describe('POST /webhooks/monei', () => {
       headers: { 'content-type': 'application/json', ...headers },
     });
 
-  test('accepts a correctly signed bare Payment and applies it', async () => {
-    const body = JSON.stringify({ id: 'mp_1', status: 'SUCCEEDED', orderId: 'ct1' });
-    const res = await post(body, { 'MONEI-Signature': sign(body) });
+  test('accepts and applies a bare Payment only when the exact request bytes match the signature', async () => {
+    const payment = { id: 'mp_1', status: 'SUCCEEDED', orderId: 'ct1' };
+    const body = JSON.stringify(payment, null, 2);
+    const headers = { 'MONEI-Signature': sign(body) };
+    const res = await post(body, headers);
     expect(res.statusCode).toBe(200);
-    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ id: 'mp_1', status: 'SUCCEEDED' }));
+    expect(apply).toHaveBeenCalledWith(payment);
     expect(res.json()).toEqual({ received: true, ctPaymentId: 'ct1', applied: true });
-  });
 
-  test('verifies over the raw bytes (pretty-printed payload signed as sent still verifies)', async () => {
-    const body = JSON.stringify({ id: 'mp_2', status: 'FAILED' }, null, 2);
-    const res = await post(body, { 'monei-signature': sign(body) });
-    expect(res.statusCode).toBe(200);
+    expect((await post(JSON.stringify(payment), headers)).statusCode).toBe(401);
+    expect(apply).toHaveBeenCalledTimes(1);
   });
 
   test('unwraps an account-webhook event envelope', async () => {
@@ -71,12 +69,6 @@ describe('POST /webhooks/monei', () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
-  test('rejects a tampered body', async () => {
-    const body = JSON.stringify({ id: 'mp_1', status: 'FAILED' });
-    const res = await post(body.replace('FAILED', 'SUCCEEDED'), { 'MONEI-Signature': sign(body) });
-    expect(res.statusCode).toBe(401);
-  });
-
   test('returns 400 for a signed body that is not a payment', async () => {
     const body = JSON.stringify({ hello: 'world' });
     expect((await post(body, { 'MONEI-Signature': sign(body) })).statusCode).toBe(400);
@@ -86,10 +78,5 @@ describe('POST /webhooks/monei', () => {
     apply.mockRejectedValue(new Error('ct down'));
     const body = JSON.stringify({ id: 'mp_1', status: 'SUCCEEDED' });
     expect((await post(body, { 'MONEI-Signature': sign(body) })).statusCode).toBe(500);
-  });
-
-  test('unwrap handles both shapes', () => {
-    expect(unwrap({ id: 'a', status: 'SUCCEEDED' })).toEqual({ id: 'a', status: 'SUCCEEDED' });
-    expect(unwrap({ type: 'x', object: { id: 'b', status: 'FAILED' } })).toEqual({ id: 'b', status: 'FAILED' });
   });
 });

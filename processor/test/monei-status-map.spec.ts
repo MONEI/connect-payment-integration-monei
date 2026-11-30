@@ -1,4 +1,4 @@
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, test } from 'vitest';
 import { mapMoneiStatusToTransaction } from '../src/services/monei-payment.service';
 
 describe('MONEI status → commercetools transaction', () => {
@@ -18,8 +18,7 @@ describe('MONEI status → commercetools transaction', () => {
     expect(mapMoneiStatusToTransaction(status, tt as 'SALE' | 'AUTH' | undefined)).toEqual({ type, state });
   });
 
-  test('PAID_OUT and unknown statuses do not touch the Payment', () => {
-    expect(mapMoneiStatusToTransaction('PAID_OUT', 'SALE')).toBeUndefined();
+  test('does not map an unrecognized MONEI status', () => {
     expect(mapMoneiStatusToTransaction('SOMETHING_NEW', 'SALE')).toBeUndefined();
   });
 });

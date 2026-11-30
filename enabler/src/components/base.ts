@@ -1,7 +1,9 @@
 import { ComponentOptions, PaymentComponent, PaymentComponentState, PaymentResult } from "../payment-enabler/payment-enabler";
 import type { BaseOptions } from "../payment-enabler/payment-enabler-monei";
 import type { CreatePaymentRequest, CreatePaymentResponse } from "../monei/processor-client";
+import type { MoneiComponent } from "../monei/types";
 import { buildReturnUrl, outcomeOf } from "../monei/outcome";
+import styles from "../style/style.module.scss";
 
 export type MoneiMethod = "card" | "bizum" | "applePay" | "googlePay";
 
@@ -14,6 +16,8 @@ export abstract class BaseComponent implements PaymentComponent {
   protected readonly showPayButton: boolean;
   protected readonly onPayButtonClick?: ComponentOptions["onPayButtonClick"];
   protected paymentReference?: string;
+  protected wrapper?: HTMLElement;
+  protected component?: MoneiComponent;
 
   constructor(
     protected readonly method: MoneiMethod,
@@ -27,6 +31,17 @@ export abstract class BaseComponent implements PaymentComponent {
 
   abstract mount(selector: string): Promise<void>;
   abstract submit(opts: { storePaymentDetails?: boolean }): Promise<void>;
+
+  async destroy(): Promise<void> {
+    const { component, wrapper } = this;
+    this.component = undefined;
+    this.wrapper = undefined;
+    try {
+      component?.destroy?.();
+    } finally {
+      wrapper?.remove();
+    }
+  }
 
   async isAvailable(): Promise<boolean> {
     return true;
@@ -65,10 +80,15 @@ export abstract class BaseComponent implements PaymentComponent {
     this.base.onComplete({ isSuccess: outcome === "success", paymentReference: response.paymentReference } as PaymentResult);
   }
 
-  protected resolveContainer(selector: string): HTMLElement {
-    const el = document.querySelector<HTMLElement>(selector);
-    if (!el) throw new Error(`Mount target not found: ${selector}`);
-    return el;
+  protected mountWrapper(selector: string, markup: string): HTMLElement {
+    const container = document.querySelector<HTMLElement>(selector);
+    if (!container) throw new Error(`Mount target not found: ${selector}`);
+    const wrapper = document.createElement("div");
+    wrapper.className = styles.wrapper;
+    wrapper.innerHTML = markup;
+    container.prepend(wrapper);
+    this.wrapper = wrapper;
+    return wrapper;
   }
 
   protected async beforeSubmit(): Promise<{ storePaymentDetails?: boolean }> {
