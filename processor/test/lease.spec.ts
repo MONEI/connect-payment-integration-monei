@@ -81,14 +81,14 @@ describe('commercetools leases', () => {
 
     const leases = await Promise.all([acquireLease(key), acquireLease(key)]);
 
-    expect(leases).toEqual([{ key, owner: current?.body.value.owner }, undefined]);
+    expect(leases).toEqual([{ key, ...current?.body.value }, undefined]);
     expect(post.mock.calls.map(([{ body }]) => body.version)).toEqual([0, 0]);
   });
 
   test('a stale release cannot expire the new owner after takeover changes the version', async () => {
-    const oldLease = { key, owner: 'old-owner' };
+    const oldLease = { key, owner: 'old-owner', expiresAt: Date.now() - 1 };
     const newLease = leaseBody(3, 'new-owner', Date.now() + 60_000);
-    get.mockResolvedValueOnce(leaseBody(2, oldLease.owner, Date.now() - 1)).mockResolvedValueOnce(newLease);
+    get.mockResolvedValueOnce(leaseBody(2, oldLease.owner, oldLease.expiresAt)).mockResolvedValueOnce(newLease);
     post.mockReturnValueOnce({
       execute: async () => {
         throw concurrentModification;

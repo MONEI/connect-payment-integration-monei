@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { paymentSDK } from '../payment-sdk';
 
 type LeaseKey = `cart-${string}` | `payment-${string}` | `hook-${string}-${string}` | `rtx-${string}`;
-type Lease = { key: string; owner: string };
+export type Lease = { key: string; owner: string; expiresAt: number };
 type LeaseValue = { owner: string; expiresAt: number };
 
 const container = 'monei-leases';
@@ -32,9 +32,9 @@ export async function acquireLease(key: LeaseKey): Promise<Lease | undefined> {
   // Escape unsupported characters and the escape marker itself so distinct keys stay distinct.
   const encodedKey = key.replace(/[^a-zA-Z0-9-]/g, (character) => `_${character.charCodeAt(0).toString(16)}_`);
   const owner = randomUUID();
-  const lease = { key: encodedKey, owner };
+  const lease = { key: encodedKey, owner, expiresAt: Date.now() + leaseDurationMs };
   try {
-    await writeLease(encodedKey, 0, { owner, expiresAt: Date.now() + leaseDurationMs });
+    await writeLease(encodedKey, 0, { owner, expiresAt: lease.expiresAt });
     return lease;
   } catch (error) {
     if (
@@ -51,12 +51,18 @@ export async function acquireLease(key: LeaseKey): Promise<Lease | undefined> {
   if (value.expiresAt > now) return undefined;
 
   try {
-    await writeLease(encodedKey, current.version, { owner, expiresAt: now + leaseDurationMs });
-    return lease;
+    const expiresAt = now + leaseDurationMs;
+    await writeLease(encodedKey, current.version, { owner, expiresAt });
+    return { ...lease, expiresAt };
   } catch (error) {
     if (isCustomObjectError(error, 409, 'ConcurrentModification')) return undefined;
     throw error;
   }
+}
+
+export async function holdsLease({ key, owner }: Lease): Promise<boolean> {
+  const { value } = await readLease(key);
+  return value.owner === owner && value.expiresAt > Date.now();
 }
 
 export async function releaseLease({ key, owner }: Lease): Promise<void> {

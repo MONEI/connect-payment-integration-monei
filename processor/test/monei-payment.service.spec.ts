@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { config } from '../src/config/config';
 import * as context from '../src/libs/fastify/context/context';
 import { errorHandler } from '../src/libs/fastify/error-handler';
+import { acquireLease, releaseLease } from '../src/libs/lease';
 import { log } from '../src/libs/logger';
 import { paymentSDK } from '../src/payment-sdk';
 import { paymentRoutes } from '../src/routes/monei-payment.route';
@@ -86,7 +87,8 @@ describe('Task 8 payment routes', () => {
   let cart: ReturnType<typeof mockGetCartResult>;
   let payments: Map<string, Payment>;
   let snapshots: Map<string, MoneiPayment>;
-  let lease: CustomObject | undefined;
+  const cartLeaseKey = `cart-${cartId}`;
+  let leases: Map<string, CustomObject>;
   const writeLease = vi.fn();
   const getMonei = vi.fn<Monei['payments']['get']>();
   const createMonei = vi.fn<Monei['payments']['create']>();
@@ -126,7 +128,7 @@ describe('Task 8 payment routes', () => {
     cart = { ...mockGetCartResult(), id: cartId, cartState: 'Active', totalPrice: money(100) };
     payments = new Map();
     snapshots = new Map();
-    lease = undefined;
+    leases = new Map();
     vi.spyOn(context, 'getCartIdFromContext').mockReturnValue(cartId);
     vi.spyOn(log, 'warn').mockImplementation(() => undefined);
     vi.spyOn(log, 'error').mockImplementation(() => undefined);
@@ -189,15 +191,17 @@ describe('Task 8 payment routes', () => {
 
     writeLease.mockImplementation(({ body }) => ({
       execute: async () => {
-        if ((lease?.version ?? 0) !== body.version) {
+        if ((leases.get(body.key)?.version ?? 0) !== body.version) {
           throw { statusCode: 409, body: { errors: [{ code: 'ConcurrentModification' }] } };
         }
-        lease = { ...body, version: body.version + 1 };
+        leases.set(body.key, { ...body, version: body.version + 1 });
       },
     }));
     const customObjects = {
       post: writeLease,
-      withContainerAndKey: () => ({ get: () => ({ execute: async () => ({ body: lease }) }) }),
+      withContainerAndKey: ({ key }: { key: string }) => ({
+        get: () => ({ execute: async () => ({ body: leases.get(key) }) }),
+      }),
     };
     vi.spyOn(paymentSDK.ctAPI.client, 'customObjects').mockReturnValue(
       customObjects as unknown as ReturnType<typeof paymentSDK.ctAPI.client.customObjects>,
@@ -251,6 +255,13 @@ describe('Task 8 payment routes', () => {
   });
 
   test('cancels an open card payment before issuing a new tokenless, expiring onsite payment', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const requestTime = new Date('2026-01-01T00:00:00Z');
+    vi.setSystemTime(requestTime);
+    createMonei.mockImplementationOnce(async () => {
+      vi.setSystemTime(requestTime.getTime() + 2_000);
+      return snapshot(payments.get(newPaymentId)!, 'PENDING');
+    });
     const pending = makePayment('open-card', { state: 'Initial' });
     attachMonei(pending, 'PENDING');
 
@@ -279,8 +290,7 @@ describe('Task 8 payment routes', () => {
     });
     expect(request.metadata).toEqual({ ctPaymentId: newPaymentId, transactionType: 'SALE' });
     expect(request).not.toHaveProperty('paymentToken');
-    expect(request.expireAt).toBeGreaterThanOrEqual(Math.floor(Date.now() / 1000) + 1799);
-    expect(request.expireAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 1800);
+    expect(request.expireAt).toBe(requestTime.getTime() / 1000 + 1_800);
     expect(payments.get(newPaymentId)).toMatchObject({
       interfaceId: newMoneiId,
       transactions: [{ type: 'Charge', state: 'Initial', interactionId: newMoneiId, interfaceId: newMoneiId }],
@@ -327,6 +337,47 @@ describe('Task 8 payment routes', () => {
     }
     expect(getAmount()).not.toHaveBeenCalled();
     expect(log.error).toHaveBeenCalledWith('Cart changed after MONEI payment', { cartId });
+  });
+
+  test('rechecks paid coverage when a refund commits while the guard cancels another payment', async () => {
+    const paid = makePayment('paid-before-refund');
+    const pending = makePayment('pending-at-checkout', { state: 'Pending' });
+    attachMonei(paid, 'SUCCEEDED');
+    attachMonei(pending, 'PENDING');
+    cancelMonei.mockImplementationOnce(async () => {
+      payments.set(paid.id, {
+        ...paid,
+        transactions: [...paid.transactions, { id: 'refunded', type: 'Refund', state: 'Success', amount: money(30) }],
+      });
+      return snapshot(pending, 'CANCELED');
+    });
+
+    const result = await create();
+
+    expect(result.statusCode).toBe(409);
+    expect(result.json()).toMatchObject({ code: 'cart_changed' });
+    expect(createMonei).not.toHaveBeenCalled();
+  });
+
+  test('refuses to decide paid coverage while a payment operation holds a contributing lease', async () => {
+    const first = makePayment('first-contribution', { amount: 40 });
+    const second = makePayment('second-contribution', { amount: 60 });
+    attachMonei(first, 'SUCCEEDED');
+    attachMonei(second, 'SUCCEEDED');
+    const activeOperation = (await acquireLease(`payment-${second.id}`))!;
+
+    try {
+      const result = await create();
+      expect(result.statusCode).toBe(409);
+      expect(result.json()).toMatchObject({ code: 'in_progress' });
+      expect(leases.get(`payment-${first.id}`)?.value.expiresAt).toBe(0);
+      expect(leases.get(activeOperation.key)?.value).toEqual({
+        owner: activeOperation.owner,
+        expiresAt: activeOperation.expiresAt,
+      });
+    } finally {
+      await releaseLease(activeOperation);
+    }
   });
 
   test('writes Failure before pricing a replacement so the old Pending Charge cannot count as paid', async () => {
@@ -414,7 +465,7 @@ describe('Task 8 payment routes', () => {
       expect(second.json()).toMatchObject({ code: 'in_progress' });
       expect(createCtPayment()).toHaveBeenCalledTimes(1);
       expect(createMonei).toHaveBeenCalledTimes(1);
-      expect(lease?.key).toBe(`cart-${cartId}`);
+      expect(leases.get(cartLeaseKey)?.value.expiresAt).toBeGreaterThan(Date.now());
     } finally {
       complete.resolve(snapshot(payments.get(newPaymentId)!, 'PENDING'));
       expect((await first).statusCode).toBe(200);
@@ -466,6 +517,32 @@ describe('Task 8 payment routes', () => {
     expect(createMonei).toHaveBeenCalledTimes(1);
   });
 
+  test('closes the attached attempt when its deadline expires before the MONEI create was sent', async () => {
+    const controller = new AbortController();
+    const abortTimeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal);
+    const addPayment = vi.mocked(paymentSDK.ctCartService.addPayment);
+    const attachPayment = addPayment.getMockImplementation()!;
+    addPayment.mockImplementationOnce(async (request) => {
+      const updated = await attachPayment(request);
+      controller.abort();
+      return updated;
+    });
+    createMonei.mockRejectedValueOnce(new Error('Already aborted'));
+
+    const result = await create();
+
+    expect(result.statusCode).toBe(503);
+    expect(createMonei).not.toHaveBeenCalled();
+    expect(result.json()).toMatchObject({ code: 'refused' });
+    expect(payments.get(newPaymentId)?.transactions).toMatchObject([{ type: 'Charge', state: 'Failure' }]);
+
+    abortTimeout.mockRestore();
+    createMonei.mockReset();
+    createMonei.mockImplementation(async () => snapshot(payments.get(newPaymentId)!, 'PENDING'));
+    expect((await create()).statusCode).toBe(200);
+    expect(createMonei).toHaveBeenCalledTimes(1);
+  });
+
   test('counts gift-card coverage but never asks MONEI to look up the gift card', async () => {
     attach(makePayment('gift-card', { paymentInterface: 'gift-cards', amount: 40 }));
     const paid = makePayment('card-remainder', { amount: 60 });
@@ -484,16 +561,16 @@ describe('Task 8 payment routes', () => {
   test('releases the cart lease after a guard refusal, a MONEI error, and a commercetools error', async () => {
     attach(makePayment('unknown', { state: 'none' }));
     expect((await create()).statusCode).toBe(409);
-    expect(lease?.value.expiresAt).toBe(0);
+    expect(leases.get(cartLeaseKey)?.value.expiresAt).toBe(0);
 
     cart = { ...cart, paymentInfo: undefined };
     createMonei.mockRejectedValueOnce(apiError(400));
     expect((await create()).statusCode).toBe(400);
-    expect(lease?.value.expiresAt).toBe(0);
+    expect(leases.get(cartLeaseKey)?.value.expiresAt).toBe(0);
 
     vi.mocked(paymentSDK.ctCartService.getCart).mockRejectedValueOnce(new Error('commercetools unreachable'));
     expect((await create()).statusCode).toBe(500);
-    expect(lease?.value.expiresAt).toBe(0);
+    expect(leases.get(cartLeaseKey)?.value.expiresAt).toBe(0);
     expect(writeLease.mock.calls.filter(([{ body }]) => body.value.expiresAt === 0)).toHaveLength(3);
   });
 

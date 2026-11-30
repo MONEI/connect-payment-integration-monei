@@ -307,10 +307,10 @@ describe('Task 11 payment operations', () => {
     });
     refundMonei.mockRejectedValueOnce(apiError(502));
 
-    await expect(refund(30)).resolves.toEqual(rejected);
+    await expect(refund(30)).rejects.toMatchObject({ httpErrorStatus: 503, code: 'status_unknown' });
 
     expect(getMonei).toHaveBeenCalledTimes(2);
-    expect(statesAndAmounts('Refund')).toEqual([['Failure', 30]]);
+    expect(statesAndAmounts('Refund')).toEqual([['Initial', 30]]);
     expect(rows('Refund')[0].interactionId).toMatch(/:50$/);
     expect(log.error).toHaveBeenCalledWith('MONEI refund may have been applied', expect.any(Object));
   });
@@ -400,6 +400,23 @@ describe('Task 11 payment operations', () => {
     expect(rows('Charge')).toEqual([transaction('Charge', 'Success', 60, captureId)]);
   });
 
+  test('recovers a capture at the MONEI amount when the provisional row overstates it', async () => {
+    payment.transactions.push(transaction('Charge', 'Initial', 80, captureId));
+    snapshot = { ...snapshot, status: 'SUCCEEDED', amount: 60 };
+
+    await expect(capture(40)).resolves.toEqual({
+      ...rejected,
+      message: 'A previous capture of 60 completed.',
+    });
+
+    expect(captureMonei).not.toHaveBeenCalled();
+    expect(statesAndAmounts('Charge')).toEqual([
+      ['Failure', 80],
+      ['Success', 60],
+    ]);
+    expect(writePayment()).toHaveBeenCalledTimes(1);
+  });
+
   test('fails an abandoned Initial capture before writing a separate row for a different amount', async () => {
     payment.transactions.push(transaction('Charge', 'Initial', 60, captureId));
 
@@ -414,23 +431,12 @@ describe('Task 11 payment operations', () => {
     expect(captureMonei).toHaveBeenCalledExactlyOnceWith(moneiId, { amount: 40 }, expect.any(Object));
   });
 
-  test('uses the crashed refund row’s stored baseline so an earlier dashboard refund cannot settle it as Success', async () => {
+  test('keeps a crashed refund unresolved when only refunds already counted in its baseline are visible', async () => {
     charged(100, 50);
     payment.transactions.push(transaction('Refund', 'Initial', 30, refundId(50)));
-    refundMonei.mockImplementationOnce(async () => {
-      expect(statesAndAmounts('Refund')).toEqual([
-        ['Failure', 30],
-        ['Initial', 10],
-      ]);
-      return { ...snapshot, refundedAmount: 60 };
-    });
-
-    await expect(refund(10)).resolves.toEqual(approved);
-
-    expect(statesAndAmounts('Refund')).toEqual([
-      ['Failure', 30],
-      ['Success', 10],
-    ]);
+    await expect(refund(10)).rejects.toMatchObject({ httpErrorStatus: 409, code: 'in_progress' });
+    expect(refundMonei).not.toHaveBeenCalled();
+    expect(statesAndAmounts('Refund')).toEqual([['Initial', 30]]);
   });
 
   test('answers a merchant retry with a recovered-refund refusal and guidance instead of refunding the same amount again', async () => {
@@ -540,6 +546,86 @@ describe('Task 11 payment operations', () => {
     expect(getMonei).toHaveBeenCalledTimes(2);
   });
 
+  test('blocks duplicate refunds while a timed-out refund settles at MONEI', async () => {
+    charged();
+    refundMonei.mockRejectedValueOnce(apiError(503));
+
+    await expect(refund(30)).rejects.toMatchObject({ httpErrorStatus: 503, code: 'status_unknown' });
+    expect(statesAndAmounts('Refund')).toEqual([['Initial', 30]]);
+    await expect(refund(30)).rejects.toMatchObject({ httpErrorStatus: 409, code: 'in_progress' });
+
+    snapshot = { ...snapshot, status: 'PARTIALLY_REFUNDED', refundedAmount: 30 };
+    await expect(refund(30)).resolves.toEqual({
+      ...rejected,
+      message: 'A previous refund of 30 completed. Send a new refund only if one is still wanted.',
+    });
+    expect(statesAndAmounts('Refund')).toEqual([['Success', 30]]);
+    expect(refundMonei).toHaveBeenCalledTimes(1);
+  });
+
+  test('prevents an expired refund holder from writing an old baseline after a takeover', async () => {
+    charged();
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    vi.mocked(paymentSDK.ctAPI.payment.getPaymentById).mockImplementationOnce(async () => {
+      entered.resolve();
+      await resume.promise;
+      return payment;
+    });
+    const first = refund(30);
+    const stale = expect(first).rejects.toMatchObject({ httpErrorStatus: 409, code: 'in_progress' });
+    await entered.promise;
+    try {
+      const current = leases.get(leaseKey)!;
+      leases.set(leaseKey, { ...current, value: { ...current.value, expiresAt: Date.now() - 1 } });
+      await expect(refund(30)).resolves.toEqual(approved);
+    } finally {
+      resume.resolve();
+    }
+
+    await stale;
+    expect(refundMonei).toHaveBeenCalledTimes(1);
+    expect(statesAndAmounts('Refund')).toEqual([['Success', 30]]);
+  });
+
+  test('requires a new refund snapshot if an in-flight write wins immediately after lease expiry', async () => {
+    charged();
+    const writing = Promise.withResolvers<void>();
+    const resumeWrite = Promise.withResolvers<void>();
+    const fetch = Promise.withResolvers<void>();
+    const resumeFetch = Promise.withResolvers<void>();
+    const write = writePayment().getMockImplementation()!;
+    writePayment().mockImplementationOnce(async (request) => {
+      writing.resolve();
+      await resumeWrite.promise;
+      return write(request);
+    });
+
+    const first = refund(30);
+    const stale = expect(first).rejects.toMatchObject({ httpErrorStatus: 409, code: 'in_progress' });
+    await writing.promise;
+    const current = leases.get(leaseKey)!;
+    leases.set(leaseKey, { ...current, value: { ...current.value, expiresAt: Date.now() - 1 } });
+    getMonei.mockImplementationOnce(async () => {
+      fetch.resolve();
+      await resumeFetch.promise;
+      return snapshot;
+    });
+    const second = refund(30);
+    const changed = expect(second).rejects.toMatchObject({ httpErrorStatus: 409, code: 'in_progress' });
+    await fetch.promise;
+    try {
+      resumeWrite.resolve();
+      await stale;
+    } finally {
+      resumeFetch.resolve();
+    }
+
+    await changed;
+    expect(refundMonei).not.toHaveBeenCalled();
+    expect(statesAndAmounts('Refund')).toEqual([['Initial', 30]]);
+  });
+
   test('propagates a commercetools write error after a successful MONEI refund instead of inviting a merchant retry', async () => {
     charged();
     const error = failFinalWrite();
@@ -572,6 +658,19 @@ describe('Task 11 payment operations', () => {
     expect(cancelMonei).toHaveBeenCalledTimes(2);
     expect(statesAndAmounts('Charge')).toEqual([['Failure', 100]]);
     expect(rows('CancelAuthorization')).toEqual([]);
+  });
+
+  test('reverses a successful SALE before callback or sync settles the base Charge', async () => {
+    pending();
+    payment.transactions[0].state = 'Initial';
+    snapshot = { ...snapshot, status: 'SUCCEEDED' };
+
+    await expect(reverse()).resolves.toEqual(approved);
+
+    expect(cancelMonei).not.toHaveBeenCalled();
+    expect(refundMonei).toHaveBeenCalledExactlyOnceWith(moneiId, { amount: 100 }, expect.any(Object));
+    expect(statesAndAmounts('Charge')).toEqual([['Success', 100]]);
+    expect(statesAndAmounts('Refund')).toEqual([['Success', 100]]);
   });
 
   test('reverses a partly refunded capture by sending only captured minus refunded, not the planned amount', async () => {

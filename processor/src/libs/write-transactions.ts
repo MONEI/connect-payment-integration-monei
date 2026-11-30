@@ -44,6 +44,7 @@ export function computeTransactionActions(payment: Payment, transaction: Transac
 export async function writeTransactions(
   paymentId: string,
   compute: (payment: Payment) => PaymentUpdateAction[],
+  beforeWrite?: () => Promise<void>,
 ): Promise<{ payment: Payment; applied: boolean }> {
   const paymentAPI = paymentSDK.ctAPI.payment;
   for (let attempt = 1; ; attempt++) {
@@ -51,6 +52,7 @@ export async function writeTransactions(
     const actions = compute(payment);
     if (actions.length === 0) return { payment, applied: false };
 
+    await beforeWrite?.();
     try {
       const updated = await paymentAPI.updatePayment({
         resource: { id: payment.id, version: payment.version },

@@ -110,15 +110,23 @@ export function computeMoneiPaymentActions(moneiPayment: PaymentSnapshot, paymen
   return { actions, error };
 }
 
-export async function applyMoneiPaymentToCtPayment(moneiPayment: PaymentSnapshot, ctPaymentId: string) {
+export async function applyMoneiPaymentToCtPayment(
+  moneiPayment: PaymentSnapshot,
+  ctPaymentId: string,
+  beforeWrite?: () => Promise<void>,
+) {
   let mismatch: boolean | undefined;
-  const result = await writeTransactions(ctPaymentId, (payment) => {
-    const plan = computeMoneiPaymentActions(moneiPayment, payment);
-    mismatch = plan.mismatch;
-    if (plan.error)
-      log.error(plan.error, { ctPaymentId, moneiPaymentId: moneiPayment.id, status: moneiPayment.status });
-    return plan.actions;
-  });
+  const result = await writeTransactions(
+    ctPaymentId,
+    (payment) => {
+      const plan = computeMoneiPaymentActions(moneiPayment, payment);
+      mismatch = plan.mismatch;
+      if (plan.error)
+        log.error(plan.error, { ctPaymentId, moneiPaymentId: moneiPayment.id, status: moneiPayment.status });
+      return plan.actions;
+    },
+    beforeWrite,
+  );
   return { ...result, mismatch };
 }
 

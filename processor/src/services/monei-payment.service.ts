@@ -35,7 +35,7 @@ import {
   getMerchantReturnUrlFromContext,
   getProcessorUrlFromContext,
 } from '../libs/fastify/context/context';
-import { acquireLease, releaseLease } from '../libs/lease';
+import { acquireLease, holdsLease, Lease, releaseLease } from '../libs/lease';
 import { log } from '../libs/logger';
 import { getMoneiClient } from '../libs/monei';
 import { computeTransactionActions, writeTransactions } from '../libs/write-transactions';
@@ -76,6 +76,7 @@ type PaymentOperation = {
   payment: Payment;
   moneiPayment: MoneiPayment;
   options: { signal: AbortSignal; timeout: number };
+  assertLease: () => Promise<void>;
 };
 
 type OperationTransaction = Pick<Transaction, 'type' | 'state'> & {
@@ -154,6 +155,10 @@ function inProgress(): PaymentCreateError {
 
 function unknownStatus(): PaymentCreateError {
   return new PaymentCreateError(503, 'status_unknown', 'The payment status could not be checked. Try again later.');
+}
+
+function operationInProgress(message = 'A payment operation is still in progress.'): Errorx {
+  return new Errorx({ httpErrorStatus: 409, code: 'in_progress', message });
 }
 
 function coveredAmount(payment: Payment): number {
@@ -287,7 +292,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
     const { id, status } = moneiPayment;
     const { payment, completed } = await this.reconcileCapture(operation);
     if (completed) {
-      return operationResult(id, false, `A previous capture of ${completed.amount.centAmount} completed.`);
+      return operationResult(id, false, `A previous capture of ${completed.centAmount} completed.`);
     }
     if (payment.transactions.some(({ type, state }) => type === 'Charge' && state === 'Success')) {
       return operationResult(id, false, 'This payment has already been captured.');
@@ -299,10 +304,14 @@ export class MoneiPaymentService extends AbstractPaymentService {
         interactionId: `${id}:capture:${randomUUID()}`,
         amount: { centAmount: moneiPayment.amount, currencyCode: moneiPayment.currency },
       } as const;
-      const { applied } = await writeTransactions(payment.id, (current) => {
-        if (current.transactions.some(({ type }) => type === 'Charge')) return [];
-        return operationTransactionActions(current, row);
-      });
+      const { applied } = await writeTransactions(
+        payment.id,
+        (current) => {
+          if (current.transactions.some(({ type }) => type === 'Charge')) return [];
+          return operationTransactionActions(current, row);
+        },
+        operation.assertLease,
+      );
       if (applied) {
         log.warn('Recorded a capture already completed at MONEI.', { ctPaymentId: payment.id, moneiPaymentId: id });
       }
@@ -315,28 +324,12 @@ export class MoneiPaymentService extends AbstractPaymentService {
     }
 
     const row = { type: 'Charge', interactionId: `${id}:capture:${randomUUID()}`, amount } as const;
-    await this.writeOperationTransaction(payment.id, { ...row, state: 'Initial' });
+    await this.startOperationTransaction(operation, payment, row);
     const result = await this.callMoneiOperation(operation, () =>
       this.moneiClient.payments.capture(id, { amount: amount.centAmount }, options),
     );
-    const captured = result.payment;
-    if (result.refetched && captured?.status === 'SUCCEEDED' && captured.amount !== amount.centAmount) {
-      // commercetools transaction amounts are immutable. Settle the provisional row and record the actual charge atomically.
-      const confirmed = {
-        ...row,
-        interactionId: `${id}:capture:${randomUUID()}`,
-        amount: { centAmount: captured.amount, currencyCode: captured.currency },
-        state: 'Success',
-      } as const;
-      await writeTransactions(payment.id, (current) => [
-        ...operationTransactionActions(current, { ...row, state: 'Failure' }),
-        ...operationTransactionActions(current, confirmed),
-      ]);
-      return operationResult(id, true);
-    }
-    const success = captured?.status === 'SUCCEEDED';
-    await this.writeOperationTransaction(payment.id, { ...row, state: success ? 'Success' : 'Failure' });
-    return operationResult(id, success);
+    const settled = await this.settleCapture(operation, row, result.payment);
+    return operationResult(id, settled.completed !== undefined);
   }
 
   public async cancelPayment(request: CancelPaymentRequest): Promise<PaymentProviderModificationResponse> {
@@ -349,8 +342,18 @@ export class MoneiPaymentService extends AbstractPaymentService {
 
   public async reversePayment(request: ReversePaymentRequest): Promise<PaymentProviderModificationResponse> {
     return this.withPaymentLease(request.payment.id, async (operation) => {
-      const { payment } = await this.reconcileCapture(operation);
-      const { id, status } = operation.moneiPayment;
+      let { payment } = await this.reconcileCapture(operation);
+      const { moneiPayment, assertLease } = operation;
+      const { id, status } = moneiPayment;
+      const openSale = payment.transactions.some(
+        ({ type, state, interactionId }) =>
+          type === 'Charge' && interactionId === id && (state === 'Initial' || state === 'Pending'),
+      );
+      if (openSale && (status === 'SUCCEEDED' || status === 'PAID_OUT')) {
+        const applied = await applyMoneiPaymentToCtPayment(moneiPayment, payment.id, assertLease);
+        if (applied.mismatch) return operationResult(id, false, 'The payment does not match the MONEI payment.');
+        payment = applied.payment;
+      }
       if (successfulAmount(payment, 'Charge') > 0) return this.refund({ ...operation, payment });
       if (status === 'AUTHORIZED' || successfulAmount(payment, 'Authorization') > 0) {
         return this.cancelAuthorization({ ...operation, payment });
@@ -359,13 +362,13 @@ export class MoneiPaymentService extends AbstractPaymentService {
         return operationResult(id, false, 'There is no payment transaction to reverse.');
       }
       // The base transaction already records an open payment. Apply closes that row.
-      if (status === 'CANCELED') return this.applyPendingReversal(operation.moneiPayment, payment.id);
+      if (status === 'CANCELED') return this.applyPendingReversal(operation, moneiPayment);
       if (status !== 'PENDING') return operationResult(id, false, 'This payment cannot be canceled.');
 
       const result = await this.callMoneiOperation(operation, () =>
         this.moneiClient.payments.cancel(id, {}, operation.options),
       );
-      if (result.payment?.status === 'CANCELED') return this.applyPendingReversal(result.payment, payment.id);
+      if (result.payment?.status === 'CANCELED') return this.applyPendingReversal(operation, result.payment);
 
       log.error('MONEI refused to cancel the pending payment', { ctPaymentId: payment.id, moneiPaymentId: id });
       return operationResult(id, false);
@@ -420,6 +423,14 @@ export class MoneiPaymentService extends AbstractPaymentService {
       const moneiRequest = this.buildMoneiRequest({ ctCart, ctPayment, method: data.method, mode, transactionType });
       const type = transactionType === 'AUTH' ? 'Authorization' : 'Charge';
       const refusal = new PaymentCreateError(400, 'refused', 'The payment was refused. Try another payment method.');
+      const recordCreateFailure = () =>
+        writeTransactions(ctPayment.id, (payment) =>
+          computeTransactionActions(payment, { type, amount: amountPlanned, state: 'Failure' }),
+        );
+      if (moneiOptions.signal.aborted) {
+        await recordCreateFailure();
+        throw new PaymentCreateError(503, 'refused', 'The payment could not be started. Try again.');
+      }
 
       let moneiPayment: MoneiPayment;
       try {
@@ -427,9 +438,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
       } catch (error) {
         const status = error instanceof ApiException ? error.statusCode : undefined;
         if (typeof status === 'number' && status >= 400 && status < 500) {
-          await writeTransactions(ctPayment.id, (payment) =>
-            computeTransactionActions(payment, { type, amount: amountPlanned, state: 'Failure' }),
-          );
+          await recordCreateFailure();
           throw refusal;
         }
         log.error('MONEI create result is unknown', { ctPaymentId: ctPayment.id, cartId, status });
@@ -513,7 +522,6 @@ export class MoneiPaymentService extends AbstractPaymentService {
     let approvedReference: string | undefined;
     let partlyRefunded = false;
     const pending: { payment: Payment; moneiPayment: MoneiPayment }[] = [];
-    const updated = new Map<string, Payment>();
     for (const payment of candidates) {
       let moneiPayment: MoneiPayment;
       try {
@@ -524,7 +532,6 @@ export class MoneiPaymentService extends AbstractPaymentService {
       }
       const result = await applyMoneiPaymentToCtPayment(moneiPayment, payment.id);
       if (result.mismatch) throw unknownStatus();
-      updated.set(payment.id, result.payment);
 
       if (moneiPayment.status === 'PARTIALLY_REFUNDED') partlyRefunded = true;
       if (isApproved(moneiPayment.status)) approvedReference ??= payment.id;
@@ -546,18 +553,43 @@ export class MoneiPaymentService extends AbstractPaymentService {
       if (canceled.status !== 'CANCELED') throw inProgress();
       const result = await applyMoneiPaymentToCtPayment(canceled, payment.id);
       if (result.mismatch) throw unknownStatus();
-      updated.set(payment.id, result.payment);
     }
 
     if (approvedReference) {
-      const covered = payments.reduce(
-        (amount, payment) => amount + coveredAmount(updated.get(payment.id) ?? payment),
-        0,
-      );
+      await this.refusePaidCart(cart, payments, approvedReference);
+    }
+  }
+
+  private async refusePaidCart(cart: Cart, payments: Payment[], approvedReference: string): Promise<never> {
+    const leases: Lease[] = [];
+    try {
+      for (const payment of payments) {
+        if (payment.paymentMethodInfo.paymentInterface !== MONEI_PAYMENT_INTERFACE) continue;
+        const lease = await acquireLease(`payment-${payment.id}`);
+        if (!lease) throw inProgress();
+        leases.push(lease);
+      }
+      const current = await Promise.all(payments.map(({ id }) => this.ctPaymentService.getPayment({ id })));
+      const held = await Promise.all(leases.map(holdsLease));
+      if (!held.every(Boolean) || leases.some(({ expiresAt }) => expiresAt <= Date.now())) throw inProgress();
+      if (
+        current.some(
+          (payment) =>
+            payment.paymentMethodInfo.paymentInterface === MONEI_PAYMENT_INTERFACE &&
+            payment.transactions.some(({ type, state }) => type === 'Refund' && state === 'Initial'),
+        )
+      )
+        throw inProgress();
+      const covered = current.reduce((amount, payment) => amount + coveredAmount(payment), 0);
       const total = cart.taxedPrice?.totalGross ?? cart.totalPrice;
       if (covered !== total.centAmount) throw this.cartChanged(cart.id);
       if (cart.cartState !== 'Ordered') log.warn('Paid cart has no order', { cartId: cart.id });
       throw new PaymentCreateError(409, 'already_paid', 'This cart has already been paid.', approvedReference);
+    } finally {
+      const releases = await Promise.allSettled(leases.map(releaseLease));
+      if (releases.some(({ status }) => status === 'rejected')) {
+        log.error('Could not release payment leases after checking cart coverage', { cartId: cart.id });
+      }
     }
   }
 
@@ -706,13 +738,10 @@ export class MoneiPaymentService extends AbstractPaymentService {
     getRejectionMessage?: (payment: Payment) => string | undefined,
   ): Promise<PaymentProviderModificationResponse> {
     const lease = await acquireLease(`payment-${paymentId}`);
-    if (!lease) {
-      throw new Errorx({
-        httpErrorStatus: 409,
-        code: 'in_progress',
-        message: 'A payment operation is still in progress.',
-      });
-    }
+    if (!lease) throw operationInProgress();
+    const assertLease = async () => {
+      if (!(await holdsLease(lease))) throw operationInProgress();
+    };
 
     try {
       const options = { signal: AbortSignal.timeout(LEASED_MONEI_DEADLINE_MS), timeout: MONEI_REQUEST_TIMEOUT_MS };
@@ -721,7 +750,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
       const rejectionMessage = getRejectionMessage?.(payment);
       if (rejectionMessage) return operationResult(id, false, rejectionMessage);
       const moneiPayment = await this.moneiClient.payments.get(id, options);
-      return await run({ payment, moneiPayment, options });
+      return await run({ payment, moneiPayment, options, assertLease });
     } finally {
       try {
         await releaseLease(lease);
@@ -732,9 +761,10 @@ export class MoneiPaymentService extends AbstractPaymentService {
   }
 
   private async callMoneiOperation(
-    { moneiPayment, options }: PaymentOperation,
+    { moneiPayment, options, assertLease }: PaymentOperation,
     call: () => Promise<MoneiPayment>,
   ): Promise<{ payment?: MoneiPayment; refetched?: true }> {
+    await assertLease();
     try {
       return { payment: await call() };
     } catch (error) {
@@ -744,14 +774,76 @@ export class MoneiPaymentService extends AbstractPaymentService {
     }
   }
 
-  private writeOperationTransaction(paymentId: string, row: OperationTransaction) {
-    return writeTransactions(paymentId, (payment) => operationTransactionActions(payment, row));
+  private startOperationTransaction(
+    { assertLease }: PaymentOperation,
+    payment: Payment,
+    row: Omit<OperationTransaction, 'state'>,
+  ) {
+    return writeTransactions(
+      payment.id,
+      (current) => {
+        // The baseline was computed before reading MONEI. A concurrent write requires a fresh operation.
+        if (current.version !== payment.version) throw operationInProgress();
+        return operationTransactionActions(current, { ...row, state: 'Initial' });
+      },
+      assertLease,
+    );
   }
 
-  private async reconcileCapture({
-    payment,
-    moneiPayment: { id, status },
-  }: PaymentOperation): Promise<{ payment: Payment; completed?: Transaction }> {
+  private writeOperationTransaction({ payment, assertLease }: PaymentOperation, row: OperationTransaction) {
+    return writeTransactions(payment.id, (current) => operationTransactionActions(current, row), assertLease);
+  }
+
+  private async settleCapture(
+    operation: PaymentOperation,
+    row: Omit<OperationTransaction, 'state'>,
+    captured?: MoneiPayment,
+  ): Promise<{ payment: Payment; completed?: AmountSchemaDTO }> {
+    const completed =
+      captured?.status === 'SUCCEEDED' ? { centAmount: captured.amount, currencyCode: captured.currency } : undefined;
+    if (
+      !completed ||
+      (completed.centAmount === row.amount.centAmount && completed.currencyCode === row.amount.currencyCode)
+    ) {
+      const { payment } = await this.writeOperationTransaction(operation, {
+        ...row,
+        state: completed ? 'Success' : 'Failure',
+      });
+      return { payment, completed };
+    }
+
+    // commercetools transaction amounts are immutable, so settle the provisional row and add the actual charge together.
+    const confirmed: OperationTransaction = {
+      type: 'Charge',
+      interactionId: `${operation.moneiPayment.id}:capture:${randomUUID()}`,
+      amount: completed,
+      state: 'Success',
+    };
+    const { payment } = await writeTransactions(
+      operation.payment.id,
+      (current) => {
+        if (
+          !current.transactions.some(
+            ({ interactionId, state }) => interactionId === row.interactionId && state === 'Initial',
+          )
+        ) {
+          return [];
+        }
+        return [
+          ...operationTransactionActions(current, { ...row, state: 'Failure' }),
+          ...operationTransactionActions(current, confirmed),
+        ];
+      },
+      operation.assertLease,
+    );
+    return { payment, completed };
+  }
+
+  private async reconcileCapture(
+    operation: PaymentOperation,
+  ): Promise<{ payment: Payment; completed?: AmountSchemaDTO }> {
+    const { payment, moneiPayment } = operation;
+    const { id, status } = moneiPayment;
     if (status !== 'SUCCEEDED' && status !== 'AUTHORIZED') return { payment };
     const row = payment.transactions.find(
       ({ type, state, interactionId }) =>
@@ -759,14 +851,15 @@ export class MoneiPaymentService extends AbstractPaymentService {
     );
     if (!row?.interactionId) return { payment };
 
-    const success = status === 'SUCCEEDED';
-    const result = await this.writeOperationTransaction(payment.id, {
-      type: 'Charge',
-      interactionId: row.interactionId,
-      amount: row.amount,
-      state: success ? 'Success' : 'Failure',
-    });
-    return { payment: result.payment, completed: success ? row : undefined };
+    return this.settleCapture(
+      operation,
+      {
+        type: 'Charge',
+        interactionId: row.interactionId,
+        amount: row.amount,
+      },
+      moneiPayment,
+    );
   }
 
   private async cancelAuthorization(operation: PaymentOperation): Promise<PaymentProviderModificationResponse> {
@@ -777,7 +870,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
     } = operation;
     const previous = payment.transactions.find((row) => row.type === 'CancelAuthorization' && row.interactionId === id);
     if (status === 'CANCELED' && previous?.state === 'Initial') {
-      await this.writeOperationTransaction(payment.id, {
+      await this.writeOperationTransaction(operation, {
         type: 'CancelAuthorization',
         amount: previous.amount,
         interactionId: id,
@@ -791,15 +884,15 @@ export class MoneiPaymentService extends AbstractPaymentService {
     const authorization = payment.transactions.find((row) => row.type === 'Authorization' && row.state === 'Success');
     const { centAmount, currencyCode } = authorization?.amount ?? payment.amountPlanned;
     const row = { type: 'CancelAuthorization', amount: { centAmount, currencyCode }, interactionId: id } as const;
-    await this.writeOperationTransaction(payment.id, { ...row, state: 'Initial' });
+    await this.startOperationTransaction(operation, payment, row);
     const result = await this.callMoneiOperation(operation, () => this.moneiClient.payments.cancel(id, {}, options));
     const success = result.payment?.status === 'CANCELED';
-    await this.writeOperationTransaction(payment.id, { ...row, state: success ? 'Success' : 'Failure' });
+    await this.writeOperationTransaction(operation, { ...row, state: success ? 'Success' : 'Failure' });
     return operationResult(id, success);
   }
 
-  private async applyPendingReversal(moneiPayment: MoneiPayment, paymentId: string) {
-    const applied = await applyMoneiPaymentToCtPayment(moneiPayment, paymentId);
+  private async applyPendingReversal({ payment, assertLease }: PaymentOperation, moneiPayment: MoneiPayment) {
+    const applied = await applyMoneiPaymentToCtPayment(moneiPayment, payment.id, assertLease);
     return operationResult(moneiPayment.id, !applied.mismatch);
   }
 
@@ -811,28 +904,27 @@ export class MoneiPaymentService extends AbstractPaymentService {
       moneiPayment: { id, refundedAmount = 0 },
       options,
     } = operation;
-    let { payment } = operation;
+    const { payment } = operation;
     const previous = payment.transactions.find(
       ({ type, state, interactionId }) =>
         type === 'Refund' && state === 'Initial' && interactionId?.startsWith(`${id}:refund:`),
     );
     if (previous?.interactionId) {
       const baseline = Number(previous.interactionId.split(':').at(-1));
-      const success = refundedAmount >= baseline + previous.amount.centAmount;
-      const settled = await this.writeOperationTransaction(payment.id, {
+      if (!(refundedAmount >= baseline + previous.amount.centAmount)) {
+        throw operationInProgress('A previous refund is unresolved. Check its status before trying again.');
+      }
+      await this.writeOperationTransaction(operation, {
         type: 'Refund',
         amount: previous.amount,
         interactionId: previous.interactionId,
-        state: success ? 'Success' : 'Failure',
+        state: 'Success',
       });
-      if (success) {
-        return operationResult(
-          id,
-          false,
-          `A previous refund of ${previous.amount.centAmount} completed. Send a new refund only if one is still wanted.`,
-        );
-      }
-      payment = settled.payment;
+      return operationResult(
+        id,
+        false,
+        `A previous refund of ${previous.amount.centAmount} completed. Send a new refund only if one is still wanted.`,
+      );
     }
 
     const remaining = successfulAmount(payment, 'Charge') - successfulAmount(payment, 'Refund');
@@ -848,15 +940,20 @@ export class MoneiPaymentService extends AbstractPaymentService {
 
     const expected = refundedAmount + amount.centAmount;
     const row = { type: 'Refund', interactionId: `${id}:refund:${randomUUID()}:${refundedAmount}`, amount } as const;
-    await this.writeOperationTransaction(payment.id, { ...row, state: 'Initial' });
+    await this.startOperationTransaction(operation, payment, row);
     const result = await this.callMoneiOperation(operation, () =>
       this.moneiClient.payments.refund(id, { amount: amount.centAmount }, options),
     );
     const success = (result.payment?.refundedAmount ?? 0) >= expected;
     if (!success && result.refetched) {
       log.error('MONEI refund may have been applied', { ctPaymentId: payment.id, moneiPaymentId: id });
+      throw new Errorx({
+        httpErrorStatus: 503,
+        code: 'status_unknown',
+        message: 'The refund result is unknown. Check its status before trying again.',
+      });
     }
-    await this.writeOperationTransaction(payment.id, { ...row, state: success ? 'Success' : 'Failure' });
+    await this.writeOperationTransaction(operation, { ...row, state: success ? 'Success' : 'Failure' });
     return operationResult(id, success);
   }
 }

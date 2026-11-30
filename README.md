@@ -30,6 +30,8 @@ In `onsite` mode, MONEI.js confirms the payment in the storefront. Use `onsite` 
 
 Use commercetools to capture or cancel an open authorization. You can capture an authorization once. PayPal requires capture of the full amount. You can refund part or all of a captured payment through commercetools.
 
+If a refund times out, its transaction can remain in `Initial` and block further refunds on that payment. The connector checks the cumulative refunded amount at MONEI on the next request. If the refund stays unresolved, contact MONEI support to verify the result before attempting another refund.
+
 To use Apple Pay, register your storefront domain in the MONEI Dashboard. Wallet buttons appear when MONEI.js reports that the device supports the wallet.
 
 ## commercetools API client
