@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import { payCard } from '../utils/checkout';
 import { euros, expectCartPayments, expectTransactions, readPayment, row, test } from '../utils/ct';
-import { authProcessorMoneiRequests, expectMoneiPayment } from '../utils/monei';
+import { authProcessorMoneiRequests, expectMoneiPayment, replayAuthCallback } from '../utils/monei';
 import { payPayPal, paypalTimeout } from '../utils/paypal';
 
 for (const [method, authorize] of [
@@ -11,7 +11,7 @@ for (const [method, authorize] of [
   test.describe(`Operations on an authorized ${method} payment`, { tag: '@auth' }, () => {
     if (method === 'paypal') {
       test.describe.configure({ retries: process.env.CI ? 1 : 0, timeout: paypalTimeout });
-      test('refuses a partial capture before sending any request to MONEI', async ({
+      test('refuses a partial capture without MONEI requests even when a callback fetches the payment', async ({
         checkout,
         ct,
         page,
@@ -21,8 +21,10 @@ for (const [method, authorize] of [
         await expectTransactions(ct, ref, [authorization]);
         await expectMoneiPayment(checkout, ref, 'paypal', 'AUTHORIZED');
 
-        const before = authProcessorMoneiRequests(ref);
-        expect(before, 'The observer saw the processor sync the authorization').toBeGreaterThan(0);
+        const before = authProcessorMoneiRequests(ref, 'intent');
+        const callbacks = authProcessorMoneiRequests(ref, 'callback');
+        await replayAuthCallback(checkout, ref);
+        expect(authProcessorMoneiRequests(ref, 'callback')).toBeGreaterThan(callbacks);
 
         const capture = await ct.paymentIntent(checkout.processorUrl, ref.paymentReference, {
           action: 'capturePayment',
@@ -32,7 +34,7 @@ for (const [method, authorize] of [
           outcome: 'rejected',
           message: 'PayPal payments can only be captured in full',
         });
-        expect(authProcessorMoneiRequests(ref)).toBe(before);
+        expect(authProcessorMoneiRequests(ref, 'intent')).toBe(before);
         await expectCartPayments(ct, checkout, [ref]);
         await expectTransactions(ct, ref, [authorization]);
         await expectMoneiPayment(checkout, ref, 'paypal', 'AUTHORIZED');
@@ -53,6 +55,7 @@ for (const [method, authorize] of [
           amount: euros(amount),
         });
         expect(capture.outcome).toBe('approved');
+        expect(authProcessorMoneiRequests(ref, 'intent')).toBeGreaterThan(0);
         await expectCartPayments(ct, checkout, [ref]);
         await expectTransactions(ct, ref, [
           row('Authorization', 'Success'),

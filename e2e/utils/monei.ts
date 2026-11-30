@@ -1,11 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { expect } from '@playwright/test';
 import { monei } from '../scripts/api.mjs';
 import type { Checkout, PaymentRef } from './ct';
 
-export function authProcessorMoneiRequests({ moneiPaymentId }: PaymentRef) {
+export function authProcessorMoneiRequests(
+  { moneiPaymentId }: PaymentRef,
+  source: 'intent' | 'callback',
+) {
   const compose = fileURLToPath(new URL('../compose.yaml', import.meta.url));
   let logs: string;
   try {
@@ -18,7 +21,29 @@ export function authProcessorMoneiRequests({ moneiPaymentId }: PaymentRef) {
     throw new Error('Could not read the AUTH processor’s request observations.');
   }
   const hash = createHash('sha256').update(encodeURIComponent(moneiPaymentId)).digest('hex');
-  return logs.split('\n').filter((line) => line === `e2e-monei-request ${hash}`).length;
+  return logs.split('\n').filter((line) => line === `e2e-monei-request ${source} ${hash}`).length;
+}
+
+export async function replayAuthCallback(
+  { processorUrl }: Checkout,
+  { moneiPaymentId }: PaymentRef,
+) {
+  const key = process.env.MONEI_TEST_PK_KEY;
+  if (!key?.startsWith('pk_test_'))
+    throw new Error('The AUTH callback requires a sandbox partner key.');
+  const body = JSON.stringify({ id: moneiPaymentId });
+  const timestamp = Math.floor(Date.now() / 1000);
+  const digest = createHmac('sha256', key).update(`${timestamp}.${body}`).digest('hex');
+  const response = await fetch(`${processorUrl}/webhooks/monei`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'MONEI-Signature': `t=${timestamp},v1=${digest}`,
+    },
+    body,
+    signal: AbortSignal.timeout(20_000),
+  });
+  expect(response.status, 'The AUTH processor accepts the replayed sandbox callback').toBe(200);
 }
 
 type PaymentStatus =
