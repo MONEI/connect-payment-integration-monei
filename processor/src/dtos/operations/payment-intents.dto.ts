@@ -78,6 +78,7 @@ const PaymentModificationSchema = Type.Enum(PaymentModificationStatus);
 
 export const PaymentIntentResponseSchema = Type.Object({
   outcome: PaymentModificationSchema,
+  message: Type.Optional(Type.String()),
 });
 
 export type PaymentIntentRequestSchemaDTO = Static<typeof PaymentIntentRequestSchema>;
