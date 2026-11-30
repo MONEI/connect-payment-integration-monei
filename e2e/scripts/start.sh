@@ -15,9 +15,18 @@ trap 'status=$?; bash "$E2E_DIR/scripts/stop.sh" || true; exit "$status"' ERR
 run_script preflight
 
 compose build processor-sale enabler jwt-mock
-compose up -d --no-deps tunnel
-tunnel_registered() { compose logs --no-color tunnel | grep 'Registered tunnel connection' >/dev/null; }
-wait_for 90 'the Cloudflare tunnel to register' tunnel_registered
+tunnel_registered() { compose logs --no-color tunnel 2>/dev/null | grep -q 'Registered tunnel connection'; }
+# Quick tunnels sometimes fail to register on a CI runner; a fresh tunnel usually registers at once.
+for attempt in 1 2 3; do
+  compose up -d --no-deps tunnel
+  deadline=$((SECONDS + 60))
+  until tunnel_registered || (( SECONDS >= deadline )); do sleep 2; done
+  tunnel_registered && break
+  echo "e2e: the Cloudflare tunnel did not register (attempt $attempt of 3)" >&2
+  compose logs --no-color --tail 20 tunnel 2>/dev/null | sed -E 's/[a-z0-9-]+\.trycloudflare\.com/***/g' >&2
+  compose rm -sf tunnel >/dev/null 2>&1
+done
+tunnel_registered || fail 'timed out waiting for the Cloudflare tunnel to register'
 tunnel_url="$(compose logs --no-color tunnel | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1)"
 [[ -n "$tunnel_url" ]] || fail 'Cloudflare did not provide a quick tunnel URL.'
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
