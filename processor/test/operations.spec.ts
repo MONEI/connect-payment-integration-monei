@@ -217,6 +217,20 @@ describe('Task 11 payment operations', () => {
     expect(statesAndAmounts('Charge')).toEqual([['Success', 60]]);
   });
 
+  test('a partial PayPal capture reached MONEI and failed with a 400 the merchant cannot act on', async () => {
+    payment.paymentMethodInfo.method = 'paypal';
+    captureMonei.mockRejectedValueOnce(apiError(400, 'You can only capture the full amount for PayPal payments'));
+
+    const response = await intent({ action: 'capturePayment', amount: amount(60) });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ outcome: 'rejected', message: 'PayPal payments can only be captured in full' });
+    expect(getMonei).not.toHaveBeenCalled();
+    expect(captureMonei).not.toHaveBeenCalled();
+    expect(writePayment()).not.toHaveBeenCalled();
+    expect(rows('Charge')).toEqual([]);
+  });
+
   test.each([
     { failure: 'a 503 response', error: apiError(503) },
     { failure: 'a timeout', error: new Error('MONEI timed out') },

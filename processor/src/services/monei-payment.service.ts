@@ -262,65 +262,81 @@ export class MoneiPaymentService extends AbstractPaymentService {
   }
 
   public async capturePayment(request: CapturePaymentRequest): Promise<PaymentProviderModificationResponse> {
-    return this.withPaymentLease(request.payment.id, async (operation) => {
-      const { moneiPayment, options } = operation;
-      const { id, status } = moneiPayment;
-      const { payment, completed } = await this.reconcileCapture(operation);
-      if (completed) {
-        return operationResult(id, false, `A previous capture of ${completed.amount.centAmount} completed.`);
-      }
-      if (payment.transactions.some(({ type, state }) => type === 'Charge' && state === 'Success')) {
-        return operationResult(id, false, 'This payment has already been captured.');
-      }
-      if (status === 'SUCCEEDED' && !payment.transactions.some(({ type }) => type === 'Charge')) {
-        const row = {
-          type: 'Charge',
-          state: 'Success',
-          interactionId: `${id}:capture:${randomUUID()}`,
-          amount: { centAmount: moneiPayment.amount, currencyCode: moneiPayment.currency },
-        } as const;
-        const { applied } = await writeTransactions(payment.id, (current) => {
-          if (current.transactions.some(({ type }) => type === 'Charge')) return [];
-          return operationTransactionActions(current, row);
-        });
-        if (applied) {
-          log.warn('Recorded a capture already completed at MONEI.', { ctPaymentId: payment.id, moneiPaymentId: id });
+    const { amount } = request;
+    return this.withPaymentLease(
+      request.payment.id,
+      (operation) => this.capture(operation, amount),
+      (payment) => {
+        const authorized = successfulAmount(payment, 'Authorization');
+        if (
+          payment.paymentMethodInfo.method === PaymentMethodType.PAYPAL &&
+          amount.centAmount < authorized &&
+          validOperationAmount(amount, payment.amountPlanned.currencyCode, authorized)
+        ) {
+          return 'PayPal payments can only be captured in full';
         }
-        return operationResult(id, false, 'This payment has already been captured.');
-      }
-      if (status !== 'AUTHORIZED') return operationResult(id, false, 'The payment must be authorized to capture.');
+      },
+    );
+  }
 
-      const { amount } = request;
-      if (
-        !validOperationAmount(amount, payment.amountPlanned.currencyCode, successfulAmount(payment, 'Authorization'))
-      ) {
-        return operationResult(id, false, 'The capture amount must be positive and within the authorized amount.');
+  private async capture(
+    operation: PaymentOperation,
+    amount: AmountSchemaDTO,
+  ): Promise<PaymentProviderModificationResponse> {
+    const { moneiPayment, options } = operation;
+    const { id, status } = moneiPayment;
+    const { payment, completed } = await this.reconcileCapture(operation);
+    if (completed) {
+      return operationResult(id, false, `A previous capture of ${completed.amount.centAmount} completed.`);
+    }
+    if (payment.transactions.some(({ type, state }) => type === 'Charge' && state === 'Success')) {
+      return operationResult(id, false, 'This payment has already been captured.');
+    }
+    if (status === 'SUCCEEDED' && !payment.transactions.some(({ type }) => type === 'Charge')) {
+      const row = {
+        type: 'Charge',
+        state: 'Success',
+        interactionId: `${id}:capture:${randomUUID()}`,
+        amount: { centAmount: moneiPayment.amount, currencyCode: moneiPayment.currency },
+      } as const;
+      const { applied } = await writeTransactions(payment.id, (current) => {
+        if (current.transactions.some(({ type }) => type === 'Charge')) return [];
+        return operationTransactionActions(current, row);
+      });
+      if (applied) {
+        log.warn('Recorded a capture already completed at MONEI.', { ctPaymentId: payment.id, moneiPaymentId: id });
       }
+      return operationResult(id, false, 'This payment has already been captured.');
+    }
+    if (status !== 'AUTHORIZED') return operationResult(id, false, 'The payment must be authorized to capture.');
 
-      const row = { type: 'Charge', interactionId: `${id}:capture:${randomUUID()}`, amount } as const;
-      await this.writeOperationTransaction(payment.id, { ...row, state: 'Initial' });
-      const result = await this.callMoneiOperation(operation, () =>
-        this.moneiClient.payments.capture(id, { amount: amount.centAmount }, options),
-      );
-      const captured = result.payment;
-      if (result.refetched && captured?.status === 'SUCCEEDED' && captured.amount !== amount.centAmount) {
-        // commercetools transaction amounts are immutable. Settle the provisional row and record the actual charge atomically.
-        const confirmed = {
-          ...row,
-          interactionId: `${id}:capture:${randomUUID()}`,
-          amount: { centAmount: captured.amount, currencyCode: captured.currency },
-          state: 'Success',
-        } as const;
-        await writeTransactions(payment.id, (current) => [
-          ...operationTransactionActions(current, { ...row, state: 'Failure' }),
-          ...operationTransactionActions(current, confirmed),
-        ]);
-        return operationResult(id, true);
-      }
-      const success = captured?.status === 'SUCCEEDED';
-      await this.writeOperationTransaction(payment.id, { ...row, state: success ? 'Success' : 'Failure' });
-      return operationResult(id, success);
-    });
+    if (!validOperationAmount(amount, payment.amountPlanned.currencyCode, successfulAmount(payment, 'Authorization'))) {
+      return operationResult(id, false, 'The capture amount must be positive and within the authorized amount.');
+    }
+
+    const row = { type: 'Charge', interactionId: `${id}:capture:${randomUUID()}`, amount } as const;
+    await this.writeOperationTransaction(payment.id, { ...row, state: 'Initial' });
+    const result = await this.callMoneiOperation(operation, () =>
+      this.moneiClient.payments.capture(id, { amount: amount.centAmount }, options),
+    );
+    const captured = result.payment;
+    if (result.refetched && captured?.status === 'SUCCEEDED' && captured.amount !== amount.centAmount) {
+      // commercetools transaction amounts are immutable. Settle the provisional row and record the actual charge atomically.
+      const confirmed = {
+        ...row,
+        interactionId: `${id}:capture:${randomUUID()}`,
+        amount: { centAmount: captured.amount, currencyCode: captured.currency },
+        state: 'Success',
+      } as const;
+      await writeTransactions(payment.id, (current) => [
+        ...operationTransactionActions(current, { ...row, state: 'Failure' }),
+        ...operationTransactionActions(current, confirmed),
+      ]);
+      return operationResult(id, true);
+    }
+    const success = captured?.status === 'SUCCEEDED';
+    await this.writeOperationTransaction(payment.id, { ...row, state: success ? 'Success' : 'Failure' });
+    return operationResult(id, success);
   }
 
   public async cancelPayment(request: CancelPaymentRequest): Promise<PaymentProviderModificationResponse> {
@@ -687,6 +703,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
   private async withPaymentLease(
     paymentId: string,
     run: (operation: PaymentOperation) => Promise<PaymentProviderModificationResponse>,
+    getRejectionMessage?: (payment: Payment) => string | undefined,
   ): Promise<PaymentProviderModificationResponse> {
     const lease = await acquireLease(`payment-${paymentId}`);
     if (!lease) {
@@ -700,7 +717,10 @@ export class MoneiPaymentService extends AbstractPaymentService {
     try {
       const options = { signal: AbortSignal.timeout(LEASED_MONEI_DEADLINE_MS), timeout: MONEI_REQUEST_TIMEOUT_MS };
       const payment = await this.ctPaymentService.getPayment({ id: paymentId });
-      const moneiPayment = await this.moneiClient.payments.get(this.requireInterfaceId(payment), options);
+      const id = this.requireInterfaceId(payment);
+      const rejectionMessage = getRejectionMessage?.(payment);
+      if (rejectionMessage) return operationResult(id, false, rejectionMessage);
+      const moneiPayment = await this.moneiClient.payments.get(id, options);
       return await run({ payment, moneiPayment, options });
     } finally {
       try {
