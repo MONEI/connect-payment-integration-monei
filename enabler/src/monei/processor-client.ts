@@ -4,8 +4,11 @@
  */
 
 export type ProcessorConfig = {
-  clientKey: string; // MONEI Account ID
-  environment: "test" | "live" | string;
+  accountId: string;
+  sessionId: string;
+  amount: number;
+  currency: string;
+  methods: { method: string; mode: "onsite" | "hosted" }[];
   storedPaymentMethodsConfig?: { isEnabled: boolean };
 };
 
@@ -16,23 +19,20 @@ export type CreatePaymentRequest = {
     type: "card" | "bizum" | "applePay" | "googlePay" | "sepaDirectDebit";
     paymentToken?: string;
     sessionId?: string;
+    storedPaymentMethodId?: string;
     storePaymentMethod?: boolean;
   };
-  returnUrl?: string;
-  cancelUrl?: string;
 };
 
 export type CreatePaymentResponse = {
   paymentReference: string;
   moneiPaymentId: string;
-  status: string;
   redirectUrl?: string;
 };
 
 export type PaymentStatusResponse = {
-  paymentReference: string;
-  moneiPaymentId: string;
   status: string;
+  outcome: "success" | "processing" | "failure";
 };
 
 export class ProcessorError extends Error {
@@ -62,18 +62,23 @@ export class ProcessorClient {
   }
 
   createPayment(body: CreatePaymentRequest): Promise<CreatePaymentResponse> {
-    return this.request<CreatePaymentResponse>("POST", "/payments", body);
+    const { type, storePaymentMethod, storedPaymentMethodId } = body.paymentMethod;
+    return this.request<CreatePaymentResponse>("POST", "/payments", {
+      method: type,
+      storePaymentMethod,
+      storedPaymentMethodId,
+    });
   }
 
   getPaymentStatus(paymentReference: string): Promise<PaymentStatusResponse> {
-    return this.request<PaymentStatusResponse>("GET", `/payments/${encodeURIComponent(paymentReference)}`);
+    return this.request<PaymentStatusResponse>("POST", `/payments/${encodeURIComponent(paymentReference)}/sync`);
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     const res = await this.fetchFn(`${this.processorUrl.replace(/\/$/, "")}${path}`, {
       method,
       headers: {
-        "Content-Type": "application/json",
+        ...(body !== undefined && { "Content-Type": "application/json" }),
         "X-Session-Id": this.sessionId,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,

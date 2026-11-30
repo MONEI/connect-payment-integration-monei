@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import {
   Cart,
   ErrorGeneral,
@@ -19,7 +20,13 @@ import {
 import packageJSON from '../../package.json';
 import { getConfig, getEnabledPaymentMethods } from '../config/config';
 import { getStoredPaymentMethodsConfig } from '../config/stored-payment-methods.config';
-import { PaymentMethodType, PaymentRequestSchemaDTO, PaymentResponseSchemaDTO } from '../dtos/monei-payment.dto';
+import {
+  PaymentErrorSchemaDTO,
+  PaymentMethodType,
+  PaymentRequestSchemaDTO,
+  PaymentResponseSchemaDTO,
+  PaymentSyncResponseSchemaDTO,
+} from '../dtos/monei-payment.dto';
 import { SupportedPaymentComponentsSchemaDTO } from '../dtos/operations/payment-componets.dto';
 import { PaymentModificationStatus } from '../dtos/operations/payment-intents.dto';
 import { TransactionDraftDTO, TransactionResponseDTO } from '../dtos/operations/transaction.dto';
@@ -27,11 +34,15 @@ import {
   getCartIdFromContext,
   getCheckoutTransactionItemIdFromContext,
   getMerchantReturnUrlFromContext,
+  getProcessorUrlFromContext,
 } from '../libs/fastify/context/context';
+import { acquireLease, releaseLease } from '../libs/lease';
 import { log } from '../libs/logger';
 import { getMoneiClient } from '../libs/monei';
+import { computeTransactionActions, writeTransactions } from '../libs/write-transactions';
 import { appLogger, paymentSDK } from '../payment-sdk';
 import { AbstractPaymentService } from './abstract-payment.service';
+import { applyMoneiPayment, applyMoneiPaymentToCtPayment } from './apply-monei-payment';
 import {
   CancelPaymentRequest,
   CapturePaymentRequest,
@@ -45,60 +56,73 @@ import { CreatePaymentRequest, MoneiPayment, MoneiPaymentServiceOptions } from '
 
 export const MONEI_PAYMENT_INTERFACE = 'monei';
 
-/** Methods that MONEI can only charge at once: authorization/capture is not offered for them. */
-const IMMEDIATE_ONLY_METHODS: ReadonlySet<string> = new Set<string>([PaymentMethodType.SEPA_DIRECT_DEBIT]);
-
-/** Statuses at which a MONEI payment will not change again on its own (no further webhook expected). */
-export const FINAL_MONEI_STATUSES: ReadonlySet<string> = new Set([
-  'SUCCEEDED',
-  'AUTHORIZED',
-  'FAILED',
-  'CANCELED',
-  'EXPIRED',
-  'REFUNDED',
-  'PARTIALLY_REFUNDED',
+const BUILT_IN_COMPONENTS = new Set<string>([
+  PaymentMethodType.CARD,
+  PaymentMethodType.BIZUM,
+  PaymentMethodType.APPLE_PAY,
+  PaymentMethodType.GOOGLE_PAY,
 ]);
+const REFERENCE_METHODS = new Set<string>([PaymentMethodType.MBWAY, PaymentMethodType.MULTIBANCO]);
+const SALE_ONLY_METHODS = new Set<string>([PaymentMethodType.BIZUM, ...REFERENCE_METHODS]);
+const UNKNOWN_CREATE_WINDOW_MS = 2 * 60 * 60 * 1000;
+const MONEI_REQUEST_TIMEOUT_MS = 15_000;
+const LEASED_MONEI_DEADLINE_MS = 90_000;
+const SYNC_TIMEOUT_MS = 10_000;
+const SYNC_INTERVAL_MS = 1000;
 
-export interface MoneiTransactionMapping {
-  type: TransactionType;
-  state: TransactionState;
-}
+type PaymentCreateCode = PaymentErrorSchemaDTO['code'];
 
-/**
- * Maps a MONEI payment status onto the commercetools transaction it should produce.
- * `transactionType` is MONEI's SALE/AUTH intent for the payment; it decides whether a success is a
- * Charge or an Authorization. Returns undefined for statuses that should not touch the CT Payment.
- */
-export function mapMoneiStatusToTransaction(
-  status: string,
-  transactionType: 'SALE' | 'AUTH' | undefined,
-): MoneiTransactionMapping | undefined {
-  const successType: TransactionType = transactionType === 'AUTH' ? 'Authorization' : 'Charge';
-  switch (status) {
-    case 'PENDING':
-    case 'PENDING_PROCESSING':
-      return { type: successType, state: 'Pending' };
-    case 'AUTHORIZED':
-      return { type: 'Authorization', state: 'Success' };
-    case 'SUCCEEDED':
-      return { type: successType, state: 'Success' };
-    case 'FAILED':
-    case 'EXPIRED':
-      return { type: successType, state: 'Failure' };
-    case 'CANCELED':
-      return { type: 'CancelAuthorization', state: 'Success' };
-    case 'REFUNDED':
-    case 'PARTIALLY_REFUNDED':
-      return { type: 'Refund', state: 'Success' };
-    case 'PAID_OUT':
-    default:
-      return undefined;
+export class PaymentCreateError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    public readonly code: PaymentCreateCode,
+    message: string,
+    public readonly paymentReference?: string,
+  ) {
+    super(message);
   }
 }
 
-/** MONEI names SEPA Direct Debit `sepa`; every other connector method name matches MONEI's. */
-const toMoneiPaymentMethod = (type: PaymentMethodType): string =>
-  type === PaymentMethodType.SEPA_DIRECT_DEBIT ? 'sepa' : type;
+function sessionId(cartId: string, apiKey: string): string {
+  const key = createHmac('sha256', apiKey).update('commercetools:monei:session').digest();
+  return createHmac('sha256', key).update(cartId).digest('hex').slice(0, 40);
+}
+
+function isPaidInFull(error: unknown): boolean {
+  return error instanceof ErrorInvalidOperation && error.message === 'The cart has already been paid in full';
+}
+
+function isApproved(status: PaymentStatus): boolean {
+  return status === 'SUCCEEDED' || status === 'AUTHORIZED' || status === 'PAID_OUT';
+}
+
+function isPending(status: PaymentStatus): boolean {
+  return status === 'PENDING' || status === 'PENDING_PROCESSING';
+}
+
+function inProgress(): PaymentCreateError {
+  return new PaymentCreateError(
+    409,
+    'in_progress',
+    'A payment for this cart is still in progress. Try again in a few minutes.',
+  );
+}
+
+function unknownStatus(): PaymentCreateError {
+  return new PaymentCreateError(503, 'status_unknown', 'The payment status could not be checked. Try again later.');
+}
+
+function coveredAmount(payment: Payment): number {
+  const settled = payment.transactions.filter(({ state }) => state === 'Success' || state === 'Pending');
+  const base = settled.some(({ type }) => type === 'Charge') ? 'Charge' : 'Authorization';
+  return settled.reduce((amount, transaction) => {
+    if (transaction.type === base) return amount + transaction.amount.centAmount;
+    if (transaction.type === 'Refund' || transaction.type === 'CancelAuthorization') {
+      return amount - transaction.amount.centAmount;
+    }
+    return amount;
+  }, 0);
+}
 
 export class MoneiPaymentService extends AbstractPaymentService {
   private readonly moneiClient: Monei;
@@ -114,13 +138,21 @@ export class MoneiPaymentService extends AbstractPaymentService {
 
   public async config(): Promise<ConfigResponse> {
     const config = getConfig();
+    const cart = await this.ctCartService.getCart({ id: getCartIdFromContext() });
+    const amount = await this.ctCartService.getPaymentAmount({ cart }).catch((error: unknown) => {
+      if (!isPaidInFull(error)) throw error;
+      return { centAmount: 0, currencyCode: (cart.taxedPrice?.totalGross ?? cart.totalPrice).currencyCode };
+    });
     return {
-      clientKey: config.moneiAccountId,
-      environment: config.moneiMode,
+      accountId: config.moneiAccountId,
+      sessionId: sessionId(cart.id, config.moneiApiKey),
+      amount: amount.centAmount,
+      currency: amount.currencyCode,
+      methods: Array.from(config.moneiMethods, ([method, mode]) => ({ method, mode })),
       storedPaymentMethodsConfig: {
-        isEnabled: await this.isStoredPaymentMethodsEnabled(),
+        isEnabled: getStoredPaymentMethodsConfig().enabled && !!cart.customerId,
       },
-    } as ConfigResponse;
+    };
   }
 
   public async status(): Promise<StatusResponse> {
@@ -174,10 +206,9 @@ export class MoneiPaymentService extends AbstractPaymentService {
 
   public async getSupportedPaymentComponents(): Promise<SupportedPaymentComponentsSchemaDTO> {
     const enabled = getEnabledPaymentMethods();
-    const known = Object.values(PaymentMethodType) as string[];
     return {
       dropins: [{ type: 'embedded' }],
-      components: enabled.filter((m) => known.includes(m)).map((type) => ({ type })),
+      components: enabled.filter((method) => BUILT_IN_COMPONENTS.has(method)).map((type) => ({ type })),
       express: [],
     };
   }
@@ -253,80 +284,185 @@ export class MoneiPaymentService extends AbstractPaymentService {
   // /payments — called by the enabler inside a Checkout session
   // ---------------------------------------------------------------------------------------------
 
-  public async createPayment(request: CreatePaymentRequest): Promise<PaymentResponseSchemaDTO> {
-    const data = request.data;
-    this.validateMethod(data);
+  public async createPayment({ data }: CreatePaymentRequest): Promise<PaymentResponseSchemaDTO> {
+    const config = getConfig();
+    const mode = config.moneiMethods.get(data.method);
+    if (!mode) throw new PaymentCreateError(400, 'refused', 'This payment method is unavailable.');
 
-    const ctCart = await this.ctCartService.getCart({ id: getCartIdFromContext() });
-    const amountPlanned = await this.ctCartService.getPaymentAmount({ cart: ctCart });
+    const cartId = getCartIdFromContext();
+    const lease = await acquireLease(`cart-${cartId}`);
+    if (!lease) throw inProgress();
 
-    const ctPayment = await this.ctPaymentService.createPayment({
-      amountPlanned,
-      paymentMethodInfo: {
-        paymentInterface: MONEI_PAYMENT_INTERFACE,
-        method: data.paymentMethod.type,
-      },
-      checkoutTransactionItemId: getCheckoutTransactionItemIdFromContext(),
-      ...(ctCart.customerId && { customer: { typeId: 'customer', id: ctCart.customerId } }),
-      ...(!ctCart.customerId && ctCart.anonymousId && { anonymousId: ctCart.anonymousId }),
-    });
-
-    await this.ctCartService.addPayment({
-      resource: { id: ctCart.id, version: ctCart.version },
-      paymentId: ctPayment.id,
-    });
-
-    const transactionType = this.resolveTransactionType(data);
-    const moneiRequest = this.buildMoneiRequest({ ctCart, ctPayment, data, transactionType });
-
-    let moneiPayment: MoneiPayment;
     try {
-      moneiPayment = await this.moneiClient.payments.create(moneiRequest);
-    } catch (e) {
-      // The CT Payment exists; leave a Failure transaction so Checkout can show it and the shopper can retry.
-      await this.ctPaymentService.updatePayment({
-        id: ctPayment.id,
-        paymentMethod: data.paymentMethod.type,
-        transaction: {
-          type: transactionType === 'AUTH' ? 'Authorization' : 'Charge',
-          amount: amountPlanned,
-          state: 'Failure',
-        },
+      // Stop PSP calls before the cart lease can expire, including time spent in the guard.
+      const moneiOptions = { signal: AbortSignal.timeout(LEASED_MONEI_DEADLINE_MS), timeout: MONEI_REQUEST_TIMEOUT_MS };
+      const ctCart = await this.ctCartService.getCart({ id: cartId });
+      await this.guardCartPayments(ctCart, moneiOptions);
+
+      const amountPlanned = await this.ctCartService.getPaymentAmount({ cart: ctCart }).catch((error: unknown) => {
+        if (!isPaidInFull(error)) throw error;
+        throw new PaymentCreateError(409, 'nothing_to_pay', 'There is nothing left to pay.');
       });
-      throw this.toConnectError(e, 'MONEI rejected the payment request');
+      if (moneiOptions.signal.aborted) throw unknownStatus();
+      const ctPayment = await this.ctPaymentService.createPayment({
+        amountPlanned,
+        paymentMethodInfo: { paymentInterface: MONEI_PAYMENT_INTERFACE, method: data.method },
+        checkoutTransactionItemId: getCheckoutTransactionItemIdFromContext(),
+        ...(ctCart.customerId && { customer: { typeId: 'customer', id: ctCart.customerId } }),
+        ...(!ctCart.customerId && ctCart.anonymousId && { anonymousId: ctCart.anonymousId }),
+      });
+      await this.ctCartService.addPayment({
+        resource: { id: ctCart.id, version: ctCart.version },
+        paymentId: ctPayment.id,
+      });
+
+      const transactionType = SALE_ONLY_METHODS.has(data.method) ? 'SALE' : config.moneiTransactionType;
+      const moneiRequest = this.buildMoneiRequest({ ctCart, ctPayment, method: data.method, mode, transactionType });
+      const type = transactionType === 'AUTH' ? 'Authorization' : 'Charge';
+      const refusal = new PaymentCreateError(400, 'refused', 'The payment was refused. Try another payment method.');
+
+      let moneiPayment: MoneiPayment;
+      try {
+        moneiPayment = await this.moneiClient.payments.create(moneiRequest, moneiOptions);
+      } catch (error) {
+        const status = error instanceof ApiException ? error.statusCode : undefined;
+        if (typeof status === 'number' && status >= 400 && status < 500) {
+          await writeTransactions(ctPayment.id, (payment) =>
+            computeTransactionActions(payment, { type, amount: amountPlanned, state: 'Failure' }),
+          );
+          throw refusal;
+        }
+        log.error('MONEI create result is unknown', { ctPaymentId: ctPayment.id, cartId, status });
+        throw unknownStatus();
+      }
+
+      const { id: moneiPaymentId, status } = moneiPayment;
+      try {
+        await writeTransactions(ctPayment.id, (payment) => [
+          ...(!payment.interfaceId ? [{ action: 'setInterfaceId' as const, interfaceId: moneiPaymentId }] : []),
+          ...computeTransactionActions(payment, {
+            type,
+            amount: amountPlanned,
+            state: status === 'FAILED' ? 'Failure' : 'Initial',
+            interactionId: moneiPaymentId,
+            interfaceId: moneiPaymentId,
+          }),
+        ]);
+      } catch {
+        log.error('Could not record MONEI create in commercetools', {
+          ctPaymentId: ctPayment.id,
+          moneiPaymentId,
+          status,
+        });
+        if (status === 'PENDING') {
+          try {
+            const canceled = await this.moneiClient.payments.cancel(
+              moneiPaymentId,
+              {},
+              { timeout: MONEI_REQUEST_TIMEOUT_MS },
+            );
+            if (canceled.status !== 'CANCELED') throw new Error('MONEI did not cancel the payment.');
+          } catch {
+            log.error('Could not cancel MONEI payment after the commercetools write failed', { moneiPaymentId });
+          }
+        }
+        throw new PaymentCreateError(500, 'status_unknown', 'The payment could not be recorded. Try again later.');
+      }
+
+      if (status === 'FAILED') throw refusal;
+      const redirectUrl = moneiPayment.nextAction?.redirectUrl;
+      return {
+        paymentReference: ctPayment.id,
+        moneiPaymentId,
+        ...(mode === 'hosted' && redirectUrl && moneiPayment.nextAction?.type !== 'COMPLETE' && { redirectUrl }),
+      };
+    } finally {
+      try {
+        await releaseLease(lease);
+      } catch {
+        log.error('Could not release the cart payment lease', { cartId });
+      }
+    }
+  }
+
+  private async guardCartPayments(cart: Cart, moneiOptions: { signal: AbortSignal; timeout: number }): Promise<void> {
+    const references = cart.paymentInfo?.payments ?? [];
+    const payments = await Promise.all(
+      references.map(({ id, obj }) => obj ?? this.ctPaymentService.getPayment({ id })),
+    );
+    const candidates: Payment[] = [];
+    for (const payment of payments) {
+      if (payment.paymentMethodInfo.paymentInterface !== MONEI_PAYMENT_INTERFACE) continue;
+      if (payment.transactions.length === 0) {
+        if (Date.now() - Date.parse(payment.createdAt) < UNKNOWN_CREATE_WINDOW_MS) throw inProgress();
+        log.error('MONEI payment still has no transaction after two hours', {
+          cartId: cart.id,
+          ctPaymentId: payment.id,
+        });
+      }
+      if (
+        payment.transactions.some(
+          ({ type, state }) => (type === 'Charge' || type === 'Authorization') && state !== 'Failure',
+        )
+      ) {
+        candidates.push(payment);
+      }
     }
 
-    const mapping = mapMoneiStatusToTransaction(moneiPayment.status, transactionType) ?? {
-      type: transactionType === 'AUTH' ? 'Authorization' : 'Charge',
-      state: 'Pending' as TransactionState,
-    };
+    let approvedReference: string | undefined;
+    let partlyRefunded = false;
+    const pending: { payment: Payment; moneiPayment: MoneiPayment }[] = [];
+    const updated = new Map<string, Payment>();
+    for (const payment of candidates) {
+      let moneiPayment: MoneiPayment;
+      try {
+        moneiPayment = await this.moneiClient.payments.get(this.requireInterfaceId(payment), moneiOptions);
+      } catch {
+        log.error('Could not check the existing MONEI payment', { cartId: cart.id, ctPaymentId: payment.id });
+        throw unknownStatus();
+      }
+      const result = await applyMoneiPaymentToCtPayment(moneiPayment, payment.id);
+      if (result.mismatch) throw unknownStatus();
+      updated.set(payment.id, result.payment);
 
-    await this.ctPaymentService.updatePayment({
-      id: ctPayment.id,
-      pspReference: moneiPayment.id,
-      paymentMethod: data.paymentMethod.type,
-      transaction: {
-        type: mapping.type,
-        amount: amountPlanned,
-        interactionId: moneiPayment.id,
-        state: mapping.state,
-      },
-    });
+      if (moneiPayment.status === 'PARTIALLY_REFUNDED') partlyRefunded = true;
+      if (isApproved(moneiPayment.status)) approvedReference ??= payment.id;
+      if (isPending(moneiPayment.status)) pending.push({ payment: result.payment, moneiPayment });
+    }
 
-    log.info('MONEI payment created', {
-      ctPaymentId: ctPayment.id,
-      moneiPaymentId: moneiPayment.id,
-      status: moneiPayment.status,
-      method: data.paymentMethod.type,
-    });
+    if (partlyRefunded) throw this.cartChanged(cart.id);
 
-    return {
-      paymentReference: ctPayment.id,
-      moneiPaymentId: moneiPayment.id,
-      status: moneiPayment.status,
-      ...(moneiPayment.nextAction?.redirectUrl &&
-        moneiPayment.nextAction.type !== 'COMPLETE' && { redirectUrl: moneiPayment.nextAction.redirectUrl }),
-    };
+    for (const { payment, moneiPayment } of pending) {
+      if (moneiPayment.status !== 'PENDING' || REFERENCE_METHODS.has(payment.paymentMethodInfo.method ?? '')) {
+        throw inProgress();
+      }
+      let canceled: MoneiPayment;
+      try {
+        canceled = await this.moneiClient.payments.cancel(moneiPayment.id, {}, moneiOptions);
+      } catch {
+        throw inProgress();
+      }
+      if (canceled.status !== 'CANCELED') throw inProgress();
+      const result = await applyMoneiPaymentToCtPayment(canceled, payment.id);
+      if (result.mismatch) throw unknownStatus();
+      updated.set(payment.id, result.payment);
+    }
+
+    if (approvedReference) {
+      const covered = payments.reduce(
+        (amount, payment) => amount + coveredAmount(updated.get(payment.id) ?? payment),
+        0,
+      );
+      const total = cart.taxedPrice?.totalGross ?? cart.totalPrice;
+      if (covered !== total.centAmount) throw this.cartChanged(cart.id);
+      if (cart.cartState !== 'Ordered') log.warn('Paid cart has no order', { cartId: cart.id });
+      throw new PaymentCreateError(409, 'already_paid', 'This cart has already been paid.', approvedReference);
+    }
+  }
+
+  private cartChanged(cartId: string): PaymentCreateError {
+    log.error('Cart changed after MONEI payment', { cartId });
+    return new PaymentCreateError(409, 'cart_changed', 'The cart changed after payment.');
   }
 
   /** Amount for the current session's cart, for components that must display it before a payment exists. */
@@ -340,161 +476,78 @@ export class MoneiPaymentService extends AbstractPaymentService {
     };
   }
 
-  /** Polling fallback for the return page: re-reads MONEI and syncs the CT Payment if the webhook is late. */
-  public async getPaymentStatus(ctPaymentId: string): Promise<{ moneiPaymentId: string; status: string }> {
-    const ctCart = await this.ctCartService.getCart({ id: getCartIdFromContext() });
-    if (!ctCart.paymentInfo?.payments.some((p) => p.id === ctPaymentId)) {
-      // Only payments of the session's own cart are readable.
+  public async syncPayment(ctPaymentId: string): Promise<PaymentSyncResponseSchemaDTO> {
+    const cart = await this.ctCartService.getCart({ id: getCartIdFromContext() });
+    if (!cart.paymentInfo?.payments.some(({ id }) => id === ctPaymentId)) {
       throw new ErrorResourceNotFound(ctPaymentId);
     }
-    const ctPayment = await this.ctPaymentService.getPayment({ id: ctPaymentId });
-    const moneiId = this.requireInterfaceId(ctPayment);
-    const moneiPayment = await this.moneiClient.payments.get(moneiId);
-    await this.applyMoneiPayment(moneiPayment, ctPayment);
-    return { moneiPaymentId: moneiPayment.id, status: moneiPayment.status };
-  }
-
-  // ---------------------------------------------------------------------------------------------
-  // Webhook
-  // ---------------------------------------------------------------------------------------------
-
-  /**
-   * Applies a MONEI payment (from a signed callback or a status poll) to its commercetools Payment.
-   * Idempotent: a transaction already in the target state is not added again.
-   */
-  public async applyMoneiPayment(
-    moneiPayment: MoneiPayment,
-    knownCtPayment?: Payment,
-  ): Promise<{ ctPaymentId?: string; applied: boolean }> {
-    const ctPayment = knownCtPayment ?? (await this.findCtPayment(moneiPayment));
-    if (!ctPayment) {
-      log.warn('MONEI webhook for unknown payment', { moneiPaymentId: moneiPayment.id, orderId: moneiPayment.orderId });
-      return { applied: false };
+    const payment = await this.ctPaymentService.getPayment({ id: ctPaymentId });
+    if (payment.paymentMethodInfo.paymentInterface !== MONEI_PAYMENT_INTERFACE) {
+      throw new ErrorResourceNotFound(ctPaymentId);
     }
 
-    const mapping = mapMoneiStatusToTransaction(moneiPayment.status, moneiPayment.transactionType);
-    if (!mapping) {
-      return { ctPaymentId: ctPayment.id, applied: false };
-    }
-
-    const amount =
-      mapping.type === 'Refund'
-        ? {
-            centAmount: this.refundDelta(moneiPayment, ctPayment),
-            currencyCode: ctPayment.amountPlanned.currencyCode,
-          }
-        : ctPayment.amountPlanned;
-
-    if (mapping.type === 'Refund' && amount.centAmount <= 0) {
-      return { ctPaymentId: ctPayment.id, applied: false };
-    }
-
-    const alreadyThere = this.ctPaymentService.hasTransactionInState({
-      payment: ctPayment,
-      transactionType: mapping.type,
-      states: [mapping.state],
-    });
-    if (alreadyThere && mapping.type !== 'Refund') {
-      return { ctPaymentId: ctPayment.id, applied: false };
-    }
-
-    await this.ctPaymentService.updatePayment({
-      id: ctPayment.id,
-      pspReference: moneiPayment.id,
-      transaction: {
-        type: mapping.type,
-        amount,
-        interactionId: moneiPayment.id,
-        state: mapping.state,
-      },
-    });
-
-    log.info('MONEI payment applied to commercetools', {
-      ctPaymentId: ctPayment.id,
-      moneiPaymentId: moneiPayment.id,
-      status: moneiPayment.status,
-      transaction: mapping,
-    });
-
-    return { ctPaymentId: ctPayment.id, applied: true };
-  }
-
-  private async findCtPayment(moneiPayment: MoneiPayment): Promise<Payment | undefined> {
-    const byInterfaceId = await this.ctPaymentService.findPaymentsByInterfaceId({ interfaceId: moneiPayment.id });
-    if (byInterfaceId.length > 0) return byInterfaceId[0];
-    // orderId is set to the CT Payment id at creation; fall back to it if the interfaceId was never persisted.
-    if (moneiPayment.orderId) {
-      try {
-        return await this.ctPaymentService.getPayment({ id: moneiPayment.orderId });
-      } catch {
-        return undefined;
+    const moneiId = this.requireInterfaceId(payment);
+    const referenceMethod = REFERENCE_METHODS.has(payment.paymentMethodInfo.method ?? '');
+    let moneiPayment = await this.moneiClient.payments.get(moneiId, { timeout: MONEI_REQUEST_TIMEOUT_MS });
+    if (!referenceMethod && isPending(moneiPayment.status)) {
+      const deadline = Date.now() + SYNC_TIMEOUT_MS;
+      while (isPending(moneiPayment.status) && Date.now() < deadline) {
+        const pause = Math.min(SYNC_INTERVAL_MS, deadline - Date.now());
+        await new Promise<void>((resolve) => setTimeout(resolve, pause));
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        try {
+          moneiPayment = await this.moneiClient.payments.get(moneiId, { timeout: remaining });
+        } catch (error) {
+          if (Date.now() < deadline) throw error;
+          break;
+        }
       }
     }
-    return undefined;
+
+    const applied = await applyMoneiPaymentToCtPayment(moneiPayment, ctPaymentId);
+    if (applied.mismatch) throw new ErrorGeneral('The payment could not be verified.');
+
+    const { status } = moneiPayment;
+    if (isApproved(status) || (referenceMethod && status === 'PENDING')) return { status, outcome: 'success' };
+    if (isPending(status)) return { status, outcome: 'processing' };
+    return { status, outcome: 'failure' };
   }
 
-  /** Amount not yet reflected as a successful Refund transaction on the CT Payment. */
-  private refundDelta(moneiPayment: MoneiPayment, ctPayment: Payment): number {
-    const refundedAtMonei =
-      moneiPayment.refundedAmount ?? (moneiPayment.status === 'REFUNDED' ? ctPayment.amountPlanned.centAmount : 0);
-    const refundedInCt = ctPayment.transactions
-      .filter((t) => t.type === 'Refund' && t.state === 'Success')
-      .reduce((sum, t) => sum + t.amount.centAmount, 0);
-    return refundedAtMonei - refundedInCt;
-  }
-
-  // ---------------------------------------------------------------------------------------------
-  // Helpers
-  // ---------------------------------------------------------------------------------------------
-
-  private async isStoredPaymentMethodsEnabled(): Promise<boolean> {
-    if (!getStoredPaymentMethodsConfig().enabled) return false;
-    const ctCart = await this.ctCartService.getCart({ id: getCartIdFromContext() });
-    return ctCart.customerId !== undefined;
-  }
-
-  private validateMethod(data: PaymentRequestSchemaDTO): void {
-    const enabled = getEnabledPaymentMethods();
-    if (!enabled.includes(data.paymentMethod.type)) {
-      throw new ErrorInvalidField('paymentMethod.type', data.paymentMethod.type, enabled.join('|'));
-    }
-  }
-
-  private resolveTransactionType(data: PaymentRequestSchemaDTO): 'SALE' | 'AUTH' {
-    if (IMMEDIATE_ONLY_METHODS.has(data.paymentMethod.type)) return 'SALE';
-    return getConfig().moneiTransactionType;
+  public async applyMoneiPayment(moneiPayment: MoneiPayment): Promise<{ ctPaymentId?: string; applied: boolean }> {
+    const result = await applyMoneiPayment(moneiPayment);
+    if (!result) log.warn('MONEI webhook for unknown payment', { moneiPaymentId: moneiPayment.id });
+    return result ?? { applied: false };
   }
 
   private buildMoneiRequest(args: {
     ctCart: Cart;
     ctPayment: Payment;
-    data: PaymentRequestSchemaDTO;
+    method: PaymentRequestSchemaDTO['method'];
+    mode: 'onsite' | 'hosted';
     transactionType: 'SALE' | 'AUTH';
   }): MoneiCreatePaymentRequest {
-    const { ctCart, ctPayment, data, transactionType } = args;
+    const { ctCart, ctPayment, method, mode, transactionType } = args;
     const cfg = getConfig();
     const billing = ctCart.billingAddress;
     const shipping = ctCart.shippingAddress;
     const name = [billing?.firstName, billing?.lastName].filter(Boolean).join(' ') || undefined;
-    const callbackUrl = cfg.connectServiceUrl
-      ? `${cfg.connectServiceUrl.replace(/\/$/, '')}/webhooks/monei`
-      : undefined;
-    // The enabler does not know the CT payment id when it builds its return URL; it leaves a placeholder.
-    const withRef = (url?: string) =>
-      url?.replace('{paymentReference}', ctPayment.id).replace('%7BpaymentReference%7D', ctPayment.id);
-    const returnUrl = withRef(data.returnUrl ?? getMerchantReturnUrlFromContext() ?? cfg.merchantReturnUrl);
-    const cancelUrl = withRef(data.cancelUrl) ?? returnUrl;
+    const processorUrl = cfg.connectServiceUrl || getProcessorUrlFromContext();
+    const callbackUrl = processorUrl ? `${processorUrl.replace(/\/$/, '')}/webhooks/monei` : undefined;
+    const merchantReturnUrl = getMerchantReturnUrlFromContext() ?? cfg.merchantReturnUrl;
+    const returnUrl = merchantReturnUrl ? new URL(merchantReturnUrl) : undefined;
+    returnUrl?.searchParams.set('ctPaymentReference', ctPayment.id);
 
     return {
       amount: ctPayment.amountPlanned.centAmount,
       currency: ctPayment.amountPlanned.currencyCode,
       orderId: ctPayment.id,
       description: `commercetools cart ${ctCart.id}`,
-      allowedPaymentMethods: [toMoneiPaymentMethod(data.paymentMethod.type)],
+      allowedPaymentMethods: [method],
       transactionType,
-      ...(data.paymentMethod.paymentToken && {
-        paymentToken: data.paymentMethod.paymentToken,
-        ...(data.paymentMethod.sessionId && { sessionId: data.paymentMethod.sessionId }),
+      ...(mode === 'onsite' && {
+        sessionId: sessionId(ctCart.id, cfg.moneiApiKey),
+        expireAt: Math.floor(Date.now() / 1000) + 30 * 60,
       }),
       customer: {
         email: ctCart.customerEmail ?? billing?.email,
@@ -530,14 +583,12 @@ export class MoneiPaymentService extends AbstractPaymentService {
         },
       }),
       ...(callbackUrl && { callbackUrl }),
-      completeUrl: returnUrl,
-      cancelUrl,
-      failUrl: returnUrl,
-      metadata: {
-        ctCartId: ctCart.id,
-        ctPaymentId: ctPayment.id,
-        ctProjectKey: cfg.projectKey,
-      },
+      ...(returnUrl && {
+        completeUrl: returnUrl.href,
+        cancelUrl: returnUrl.href,
+        failUrl: returnUrl.href,
+      }),
+      metadata: { ctPaymentId: ctPayment.id, transactionType },
     };
   }
 
@@ -596,14 +647,5 @@ export class MoneiPaymentService extends AbstractPaymentService {
       transaction: { type, amount, interactionId: payment.interfaceId, state: 'Failure' },
     });
     return { outcome: PaymentModificationStatus.REJECTED, pspReference: payment.interfaceId as string };
-  }
-
-  private toConnectError(e: unknown, fallback: string): Error {
-    if (e instanceof ApiException) {
-      return new ErrorGeneral(e.message || fallback, {
-        privateFields: { moneiStatus: e.statusCode, moneiRequestId: e.requestId },
-      });
-    }
-    return e instanceof Error ? e : new ErrorGeneral(fallback);
   }
 }

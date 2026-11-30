@@ -1,7 +1,7 @@
 import { loadMonei } from "../monei/load-monei";
 import { ProcessorClient } from "../monei/processor-client";
 import type { MoneiSdk } from "../monei/types";
-import { outcomeOf, readReturnedPaymentReference } from "../monei/outcome";
+import { readReturnedPaymentReference } from "../monei/outcome";
 import { CardBuilder } from "../components/payment-methods/card/card";
 import { BizumBuilder } from "../components/payment-methods/bizum/bizum";
 import { ApplePayBuilder, GooglePayBuilder } from "../components/payment-methods/wallet/wallet";
@@ -23,7 +23,6 @@ export type BaseOptions = {
   processorUrl: string;
   sessionId: string;
   accountId: string;
-  environment: string;
   locale?: string;
   countryCode?: string;
   onComplete: (result: PaymentResult) => void;
@@ -68,8 +67,7 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
       processor,
       processorUrl: options.processorUrl,
       sessionId: options.sessionId,
-      accountId: config.clientKey,
-      environment: config.environment,
+      accountId: config.accountId,
       locale: options.locale,
       countryCode: options.countryCode,
       onComplete: options.onComplete ?? (() => {}),
@@ -92,9 +90,8 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
     const paymentReference = href ? readReturnedPaymentReference(href) : undefined;
     if (!paymentReference) return;
     try {
-      const status = await baseOptions.processor.getPaymentStatus(paymentReference);
-      const outcome = outcomeOf(status.status);
-      if (outcome === "pending") return; // webhook not there yet; Checkout will poll the payment intent
+      const { outcome } = await baseOptions.processor.getPaymentStatus(paymentReference);
+      if (outcome === "processing") return;
       baseOptions.onComplete({ isSuccess: outcome === "success", paymentReference });
     } catch (error) {
       baseOptions.onError(error, { paymentReference });

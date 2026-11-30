@@ -1,15 +1,14 @@
-import { ComponentOptions, PaymentComponent, PaymentComponentState, PaymentResult } from "../payment-enabler/payment-enabler";
+import { ComponentOptions, PaymentComponent, PaymentComponentState } from "../payment-enabler/payment-enabler";
 import type { BaseOptions } from "../payment-enabler/payment-enabler-monei";
 import type { CreatePaymentRequest, CreatePaymentResponse } from "../monei/processor-client";
 import type { MoneiComponent } from "../monei/types";
-import { buildReturnUrl, outcomeOf } from "../monei/outcome";
 import styles from "../style/style.module.scss";
 
 export type MoneiMethod = "card" | "bizum" | "applePay" | "googlePay";
 
 /**
  * Shared plumbing for every MONEI component: create the payment through the processor, redirect when
- * MONEI asks for it, otherwise report the outcome to Checkout.
+ * MONEI returns a hosted checkout URL.
  */
 export abstract class BaseComponent implements PaymentComponent {
   protected readonly base: BaseOptions;
@@ -56,15 +55,11 @@ export abstract class BaseComponent implements PaymentComponent {
     return {};
   }
 
-  protected returnUrl(): string {
-    return buildReturnUrl(window.location.href);
-  }
-
-  /** Creates the payment via the processor and handles redirect / completion uniformly. */
-  protected async pay(request: Omit<CreatePaymentRequest, "returnUrl">): Promise<void> {
+  /** Creates the payment via the processor and follows a hosted redirect when present. */
+  protected async pay(request: CreatePaymentRequest): Promise<void> {
     let response: CreatePaymentResponse;
     try {
-      response = await this.base.processor.createPayment({ ...request, returnUrl: this.returnUrl() });
+      response = await this.base.processor.createPayment(request);
     } catch (error) {
       this.base.onError(error);
       return;
@@ -74,15 +69,7 @@ export abstract class BaseComponent implements PaymentComponent {
     if (response.redirectUrl) {
       await this.base.onActionRequired?.();
       window.location.assign(response.redirectUrl);
-      return;
     }
-
-    const outcome = outcomeOf(response.status);
-    if (outcome === "pending") {
-      // No redirect and not final: Checkout polls the payment intent; nothing more to do here.
-      return;
-    }
-    this.base.onComplete({ isSuccess: outcome === "success", paymentReference: response.paymentReference } as PaymentResult);
   }
 
   protected mountWrapper(selector: string, markup: string): HTMLElement {

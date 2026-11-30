@@ -7,8 +7,8 @@ import { DropinType } from "../src/payment-enabler/payment-enabler";
 const fakeMonei = {} as MoneiSdk;
 const processorWith = (over: Partial<ProcessorClient> = {}) =>
   ({
-    getConfig: vi.fn(async () => ({ clientKey: "acc_1", environment: "test" })),
-    getPaymentStatus: vi.fn(async () => ({ paymentReference: "ct1", moneiPaymentId: "mp1", status: "SUCCEEDED" })),
+    getConfig: vi.fn(async () => ({ accountId: "acc_1", sessionId: "monei_s", amount: 100, currency: "EUR", methods: [] })),
+    getPaymentStatus: vi.fn(async () => ({ status: "SUCCEEDED", outcome: "success" })),
     ...over,
   }) as unknown as ProcessorClient;
 
@@ -19,11 +19,10 @@ const make = (processor = processorWith(), onComplete = vi.fn(), onError = vi.fn
   );
 
 describe("MoneiPaymentEnabler", () => {
-  test("reads the account id and environment from the processor, never from the page", async () => {
+  test("reads the account id from the processor, never from the page", async () => {
     const enabler = make();
     const { baseOptions } = await enabler.setupData;
     expect(baseOptions.accountId).toBe("acc_1");
-    expect(baseOptions.environment).toBe("test");
     expect(baseOptions.monei).toBe(fakeMonei);
   });
 
@@ -60,14 +59,14 @@ describe("MoneiPaymentEnabler", () => {
     test("reports failure for FAILED/EXPIRED and stays quiet while PENDING", async () => {
       const onComplete = vi.fn();
       const processor = processorWith({
-        getPaymentStatus: vi.fn(async () => ({ paymentReference: "ct1", moneiPaymentId: "mp1", status: "EXPIRED" })),
+        getPaymentStatus: vi.fn(async () => ({ status: "EXPIRED", outcome: "failure" })),
       } as unknown as Partial<ProcessorClient>);
       const { baseOptions } = await make(processor, onComplete).setupData;
       await MoneiPaymentEnabler.handleRedirectReturn(baseOptions, "https://shop/x?ctPaymentReference=ct1");
       expect(onComplete).toHaveBeenCalledWith({ isSuccess: false, paymentReference: "ct1" });
 
       const pending = processorWith({
-        getPaymentStatus: vi.fn(async () => ({ paymentReference: "ct1", moneiPaymentId: "mp1", status: "PENDING" })),
+        getPaymentStatus: vi.fn(async () => ({ status: "PENDING", outcome: "processing" })),
       } as unknown as Partial<ProcessorClient>);
       const quiet = vi.fn();
       const { baseOptions: b2 } = await make(pending, quiet).setupData;

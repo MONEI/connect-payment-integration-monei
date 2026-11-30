@@ -1,8 +1,17 @@
 import { Static, Type } from '@sinclair/typebox';
 
-/**
- * Public shareable payment provider configuration. Do not include any sensitive data.
- */
-export const ConfigResponseSchema = Type.Any();
+export const ConfigResponseSchema = Type.Object({
+  accountId: Type.String(),
+  sessionId: Type.String(),
+  amount: Type.Number(),
+  currency: Type.String(),
+  methods: Type.Array(
+    Type.Object({
+      method: Type.String(),
+      mode: Type.Union([Type.Literal('onsite'), Type.Literal('hosted')]),
+    }),
+  ),
+  storedPaymentMethodsConfig: Type.Object({ isEnabled: Type.Boolean() }),
+});
 
 export type ConfigResponseSchemaDTO = Static<typeof ConfigResponseSchema>;

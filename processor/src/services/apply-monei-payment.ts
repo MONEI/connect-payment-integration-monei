@@ -8,7 +8,7 @@ import { paymentSDK } from '../payment-sdk';
 
 type PaymentSnapshot = Pick<MoneiPayment, 'id' | 'amount' | 'currency' | 'status' | 'metadata'>;
 type MoneiMetadata = { ctPaymentId?: unknown; transactionType?: unknown };
-type PaymentPlan = { actions: PaymentUpdateAction[]; error?: string };
+type PaymentPlan = { actions: PaymentUpdateAction[]; error?: string; mismatch?: true };
 
 export function resolveCtPaymentId(
   moneiPayment: PaymentSnapshot,
@@ -42,11 +42,15 @@ export function computeMoneiPaymentActions(moneiPayment: PaymentSnapshot, paymen
   const metadata = moneiPayment.metadata as MoneiMetadata | undefined;
   const { centAmount, currencyCode } = payment.amountPlanned;
   if (metadata?.ctPaymentId !== payment.id)
-    return { actions: [], error: 'MONEI metadata.ctPaymentId does not match the commercetools Payment' };
+    return {
+      actions: [],
+      mismatch: true,
+      error: 'MONEI metadata.ctPaymentId does not match the commercetools Payment',
+    };
   if (moneiPayment.currency !== currencyCode)
-    return { actions: [], error: 'MONEI currency does not match the commercetools Payment' };
+    return { actions: [], mismatch: true, error: 'MONEI currency does not match the commercetools Payment' };
   if (moneiPayment.amount !== centAmount)
-    return { actions: [], error: 'MONEI amount does not match the commercetools Payment' };
+    return { actions: [], mismatch: true, error: 'MONEI amount does not match the commercetools Payment' };
 
   const { id, status } = moneiPayment;
   const state = baseTransactionState(status);
@@ -102,6 +106,18 @@ export function computeMoneiPaymentActions(moneiPayment: PaymentSnapshot, paymen
   return { actions, error };
 }
 
+export async function applyMoneiPaymentToCtPayment(moneiPayment: PaymentSnapshot, ctPaymentId: string) {
+  let mismatch: boolean | undefined;
+  const result = await writeTransactions(ctPaymentId, (payment) => {
+    const plan = computeMoneiPaymentActions(moneiPayment, payment);
+    mismatch = plan.mismatch;
+    if (plan.error)
+      log.error(plan.error, { ctPaymentId, moneiPaymentId: moneiPayment.id, status: moneiPayment.status });
+    return plan.actions;
+  });
+  return { ...result, mismatch };
+}
+
 export async function applyMoneiPayment(
   moneiPayment: PaymentSnapshot,
 ): Promise<{ ctPaymentId: string; applied: boolean } | undefined> {
@@ -110,11 +126,7 @@ export async function applyMoneiPayment(
   if (!ctPaymentId) return undefined;
 
   try {
-    const { applied } = await writeTransactions(ctPaymentId, (payment) => {
-      const { actions, error } = computeMoneiPaymentActions(moneiPayment, payment);
-      if (error) log.error(error, { ctPaymentId, moneiPaymentId: moneiPayment.id, status: moneiPayment.status });
-      return actions;
-    });
+    const { applied } = await applyMoneiPaymentToCtPayment(moneiPayment, ctPaymentId);
     return { ctPaymentId, applied };
   } catch (error) {
     if (error instanceof Errorx && error.httpErrorStatus === 404) return undefined;

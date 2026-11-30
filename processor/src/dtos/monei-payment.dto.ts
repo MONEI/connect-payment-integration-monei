@@ -3,42 +3,44 @@ import { Static, Type } from '@sinclair/typebox';
 export enum PaymentMethodType {
   CARD = 'card',
   BIZUM = 'bizum',
+  PAYPAL = 'paypal',
   APPLE_PAY = 'applePay',
   GOOGLE_PAY = 'googlePay',
-  SEPA_DIRECT_DEBIT = 'sepaDirectDebit',
+  MBWAY = 'mbway',
+  MULTIBANCO = 'multibanco',
 }
 
 export const PaymentRequestSchema = Type.Object({
-  paymentMethod: Type.Object({
-    type: Type.Enum(PaymentMethodType),
-    /** MONEI.js token for card / wallet components. Absent for redirect methods (Bizum) and hosted page. */
-    paymentToken: Type.Optional(Type.String()),
-    /** MONEI.js session id that accompanies a paymentToken. */
-    sessionId: Type.Optional(Type.String()),
-    storedPaymentMethodId: Type.Optional(Type.String()),
-    storePaymentMethod: Type.Optional(Type.Boolean()),
-  }),
-  /** Where the shopper lands after a redirect (Bizum, 3DS challenge, hosted page). */
-  returnUrl: Type.Optional(Type.String()),
-  cancelUrl: Type.Optional(Type.String()),
+  method: Type.String({ minLength: 1 }),
+  storePaymentMethod: Type.Optional(Type.Boolean()),
+  storedPaymentMethodId: Type.Optional(Type.String()),
 });
 
 export const PaymentResponseSchema = Type.Object({
-  /** commercetools Payment id. */
   paymentReference: Type.String(),
-  /** MONEI payment id (also stored as Payment.interfaceId). */
   moneiPaymentId: Type.String(),
-  status: Type.String(),
-  /** Present when the shopper must be redirected to finish the payment. */
   redirectUrl: Type.Optional(Type.String()),
 });
 
-export const PaymentStatusResponseSchema = Type.Object({
-  paymentReference: Type.String(),
-  moneiPaymentId: Type.String(),
+export const PaymentSyncResponseSchema = Type.Object({
   status: Type.String(),
+  outcome: Type.Union([Type.Literal('success'), Type.Literal('processing'), Type.Literal('failure')]),
+});
+
+export const PaymentErrorSchema = Type.Object({
+  code: Type.Union([
+    Type.Literal('already_paid'),
+    Type.Literal('cart_changed'),
+    Type.Literal('in_progress'),
+    Type.Literal('nothing_to_pay'),
+    Type.Literal('status_unknown'),
+    Type.Literal('refused'),
+  ]),
+  message: Type.String(),
+  paymentReference: Type.Optional(Type.String()),
 });
 
 export type PaymentRequestSchemaDTO = Static<typeof PaymentRequestSchema>;
 export type PaymentResponseSchemaDTO = Static<typeof PaymentResponseSchema>;
-export type PaymentStatusResponseSchemaDTO = Static<typeof PaymentStatusResponseSchema>;
+export type PaymentSyncResponseSchemaDTO = Static<typeof PaymentSyncResponseSchema>;
+export type PaymentErrorSchemaDTO = Static<typeof PaymentErrorSchema>;
