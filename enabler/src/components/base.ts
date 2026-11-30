@@ -6,6 +6,7 @@ import type { MoneiAccountOptions, MoneiComponent, MoneiMethod } from "../monei/
 import styles from "../style/style.module.scss";
 
 const SYNC_INTERVAL_MS = 5_000;
+const FINAL_SYNC_TIMEOUT_MS = 15_000;
 
 type TokenizedPayment = CreatePaymentRequest & { paymentToken: string; cardholderName?: string };
 
@@ -133,6 +134,10 @@ export abstract class BaseComponent implements PaymentComponent {
         } catch {
           // A failed poll leaves the payment in progress until the next sync or the deadline.
         }
+        if (this.wrapper !== wrapper) return;
+      }
+      if (outcome === "processing" && expireAt !== undefined) {
+        ({ outcome } = await this.base.processor.getPaymentStatus(paymentReference, AbortSignal.timeout(FINAL_SYNC_TIMEOUT_MS)));
         if (this.wrapper !== wrapper) return;
       }
     } finally {

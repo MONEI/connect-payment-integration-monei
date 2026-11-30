@@ -153,6 +153,7 @@ describe("onsite payment", () => {
     fetchFn
       .mockResolvedValueOnce(created(Date.now() / 1000 + 7))
       .mockResolvedValueOnce(json(pending))
+      .mockResolvedValueOnce(json(pending))
       .mockResolvedValueOnce(json(pending));
     const submit = component.submit({});
 
@@ -162,8 +163,30 @@ describe("onsite payment", () => {
     await submit;
     await vi.advanceTimersByTimeAsync(5_000);
 
-    expect(sync).toHaveBeenCalledTimes(2);
+    expect(sync).toHaveBeenCalledTimes(3);
     expect(onComplete).toHaveBeenCalledExactlyOnceWith({ isSuccess: false, paymentReference: "payment-1" });
+  });
+
+  test("syncs again at expireAt to discover a payment that succeeded during the final wait", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const { component, fetchFn, onComplete, processor } = await mount();
+    const sync = vi.spyOn(processor, "getPaymentStatus");
+    fetchFn
+      .mockResolvedValueOnce(created(Date.now() / 1000 + 7))
+      .mockResolvedValueOnce(json(pending))
+      .mockResolvedValueOnce(json(pending))
+      .mockResolvedValueOnce(json(succeeded));
+    const submit = component.submit({});
+
+    await vi.advanceTimersByTimeAsync(6_999);
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(onComplete).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await submit;
+
+    expect(sync).toHaveBeenCalledTimes(3);
+    expect(onComplete).toHaveBeenCalledExactlyOnceWith({ isSuccess: true, paymentReference: "payment-1" });
   });
 
   test("uses the processor's AUTH intent before PayPal tokenizes so it does not default to SALE", async () => {
