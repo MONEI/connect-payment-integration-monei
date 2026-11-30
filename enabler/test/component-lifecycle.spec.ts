@@ -4,6 +4,14 @@ import { CardBuilder } from "../src/components/payment-methods/card/card";
 import { DropinEmbeddedBuilder } from "../src/dropin/dropin-embedded";
 import type { BaseOptions } from "../src/payment-enabler/payment-enabler-monei";
 
+const config: BaseOptions["config"] = {
+  accountId: "account",
+  sessionId: "monei-session",
+  amount: 100,
+  currency: "EUR",
+  methods: [{ method: "card", mode: "onsite", transactionType: "SALE" }],
+};
+
 describe("component lifecycle", () => {
   // Bug: a second mount() overwrote the first MONEI component, so destroy() never released it.
   test("a second mount releases the first, and destroy releases the last", async () => {
@@ -16,7 +24,7 @@ describe("component lifecycle", () => {
         return component;
       }),
     };
-    const card = new CardBuilder({ monei } as unknown as BaseOptions).build({});
+    const card = new CardBuilder({ config, monei } as unknown as BaseOptions).build({});
 
     await card.mount("#target");
     await card.mount("#target");
@@ -41,7 +49,7 @@ describe("component lifecycle", () => {
         return component;
       }),
     };
-    const dropin = new DropinEmbeddedBuilder({ monei, countryCode: "FR" } as unknown as BaseOptions).build({});
+    const dropin = new DropinEmbeddedBuilder({ config, monei, countryCode: "FR" } as unknown as BaseOptions).build({});
 
     await dropin.mount("#target");
     await dropin.mount("#target");
@@ -61,13 +69,15 @@ describe("component lifecycle", () => {
         return { render: vi.fn(), destroy: vi.fn(), submit: vi.fn() };
       }),
     };
-    const card = new CardBuilder({ monei } as unknown as BaseOptions).build({});
+    const card = new CardBuilder({ config, monei } as unknown as BaseOptions).build({});
 
     await card.mount("#target");
+    document.querySelector<HTMLInputElement>('input[name="cardholderName"]')!.value = "Test Buyer";
     onChange?.({ complete: true });
     expect(await card.isValid?.()).toBe(true);
 
     await card.mount("#target");
+    document.querySelector<HTMLInputElement>('input[name="cardholderName"]')!.value = "Test Buyer";
     expect(await card.isValid?.()).toBe(false);
   });
 });

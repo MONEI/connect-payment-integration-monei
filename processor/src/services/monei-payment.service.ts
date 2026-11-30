@@ -148,7 +148,11 @@ export class MoneiPaymentService extends AbstractPaymentService {
       sessionId: sessionId(cart.id, config.moneiApiKey),
       amount: amount.centAmount,
       currency: amount.currencyCode,
-      methods: Array.from(config.moneiMethods, ([method, mode]) => ({ method, mode })),
+      methods: Array.from(config.moneiMethods, ([method, mode]) => ({
+        method,
+        mode,
+        transactionType: SALE_ONLY_METHODS.has(method) ? 'SALE' : config.moneiTransactionType,
+      })),
       storedPaymentMethodsConfig: {
         isEnabled: getStoredPaymentMethodsConfig().enabled && !!cart.customerId,
       },
@@ -374,6 +378,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
       return {
         paymentReference: ctPayment.id,
         moneiPaymentId,
+        ...(moneiRequest.expireAt !== undefined && { expireAt: moneiRequest.expireAt }),
         ...(mode === 'hosted' && redirectUrl && moneiPayment.nextAction?.type !== 'COMPLETE' && { redirectUrl }),
       };
     } finally {

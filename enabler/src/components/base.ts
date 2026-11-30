@@ -1,91 +1,173 @@
-import { ComponentOptions, PaymentComponent, PaymentComponentState } from "../payment-enabler/payment-enabler";
+import type { ComponentOptions, PaymentComponent, PaymentComponentState } from "../payment-enabler/payment-enabler";
 import type { BaseOptions } from "../payment-enabler/payment-enabler-monei";
+import { ProcessorError } from "../monei/processor-client";
 import type { CreatePaymentRequest, CreatePaymentResponse } from "../monei/processor-client";
-import type { MoneiComponent } from "../monei/types";
+import type { MoneiAccountOptions, MoneiComponent, MoneiMethod } from "../monei/types";
 import styles from "../style/style.module.scss";
 
-export type MoneiMethod = "card" | "bizum" | "applePay" | "googlePay";
+const SYNC_INTERVAL_MS = 5_000;
 
-/**
- * Shared plumbing for every MONEI component: create the payment through the processor, redirect when
- * MONEI returns a hosted checkout URL.
- */
+type TokenizedPayment = CreatePaymentRequest & { paymentToken: string; cardholderName?: string };
+
+function errorMessage(error: unknown): string {
+  return error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+}
+
+function isRetryableConfirmError(message: string): boolean {
+  return message === "Invalid payment method"
+    || message === "Expired payment method"
+    || message === "Cardholder's name is mandatory"
+    || message === "Card numbers are not allowed in paymentMethod.card.cardholderName";
+}
+
 export abstract class BaseComponent implements PaymentComponent {
-  protected readonly base: BaseOptions;
   protected readonly showPayButton: boolean;
-  protected readonly onPayButtonClick?: ComponentOptions["onPayButtonClick"];
-  protected paymentReference?: string;
   protected wrapper?: HTMLElement;
   protected component?: MoneiComponent;
 
   constructor(
     protected readonly method: MoneiMethod,
-    baseOptions: BaseOptions,
-    componentOptions: ComponentOptions,
+    protected readonly base: BaseOptions,
+    private readonly options: ComponentOptions,
   ) {
-    this.base = baseOptions;
-    this.showPayButton = componentOptions?.showPayButton ?? false;
-    this.onPayButtonClick = componentOptions?.onPayButtonClick;
+    this.showPayButton = options.showPayButton ?? false;
   }
 
-  abstract mount(selector: string): Promise<void>;
+  abstract mount(target: string | HTMLElement): Promise<void>;
   abstract submit(opts: { storePaymentDetails?: boolean }): Promise<void>;
 
   async destroy(): Promise<void> {
-    this.release();
+    await this.release();
   }
 
-  /** Releases the MONEI component and the wrapper of the current mount, if any. */
-  protected release(): void {
+  protected async release(): Promise<void> {
     const { component, wrapper } = this;
     this.component = undefined;
     this.wrapper = undefined;
-    try {
-      component?.destroy?.();
-    } finally {
-      wrapper?.remove();
-    }
+    wrapper?.remove();
+    await component?.destroy?.();
+  }
+
+  protected accountOptions(): MoneiAccountOptions | undefined {
+    const { accountId, sessionId, amount, currency, methods } = this.base.config;
+    const method = methods.find((entry) => entry.method === this.method && entry.mode === "onsite");
+    if (!method) return;
+    return { accountId, sessionId, amount, currency, transactionType: method.transactionType, language: this.base.locale?.slice(0, 2) };
   }
 
   async isAvailable(): Promise<boolean> {
-    return true;
+    return this.accountOptions() !== undefined;
   }
 
   async getState(): Promise<PaymentComponentState> {
     return {};
   }
 
-  /** Creates the payment via the processor and follows a hosted redirect when present. */
-  protected async pay(request: CreatePaymentRequest): Promise<void> {
-    let response: CreatePaymentResponse;
+  protected async runPayment(tokenize: () => Promise<TokenizedPayment | undefined>): Promise<void> {
+    const wrapper = this.wrapper;
+    if (!wrapper || this.base.activePayment) return;
+    this.base.activePayment = wrapper;
+    const button = wrapper.querySelector<HTMLButtonElement>("[data-monei-pay]");
+    if (button) button.disabled = true;
+    this.showError("");
+    let paymentReference: string | undefined;
     try {
-      response = await this.base.processor.createPayment(request);
-    } catch (error) {
-      this.base.onError(error);
-      return;
-    }
-    this.paymentReference = response.paymentReference;
+      const payment = await tokenize();
+      if (!payment || this.wrapper !== wrapper) return;
+      const { paymentToken, cardholderName, ...request } = payment;
+      let response: CreatePaymentResponse;
+      try {
+        response = await this.base.processor.createPayment(request);
+      } catch (error) {
+        if (error instanceof ProcessorError && error.code === "already_paid" && error.paymentReference) {
+          if (this.wrapper === wrapper) {
+            this.base.onComplete({ isSuccess: true, paymentReference: error.paymentReference });
+          }
+          return;
+        }
+        throw error;
+      }
+      paymentReference = response.paymentReference;
+      if (this.wrapper !== wrapper) return;
 
-    if (response.redirectUrl) {
-      await this.base.onActionRequired?.();
-      window.location.assign(response.redirectUrl);
+      try {
+        await this.base.monei.confirmPayment({
+          paymentId: response.moneiPaymentId,
+          paymentToken,
+          ...(request.method === "card" && cardholderName && { paymentMethod: { card: { cardholderName } } }),
+        });
+      } catch (error) {
+        const message = errorMessage(error);
+        if (isRetryableConfirmError(message)) {
+          if (this.wrapper === wrapper) this.showError(message);
+          return;
+        }
+        // A lost response can hide a successful confirm. Sync decides the outcome.
+      }
+
+      if (this.wrapper === wrapper) await this.syncPayment(response, wrapper);
+    } catch (error) {
+      if (this.wrapper === wrapper) this.reportError(error, paymentReference);
+    } finally {
+      this.base.activePayment = undefined;
+      if (button) button.disabled = false;
     }
   }
 
-  protected mountWrapper(selector: string, markup: string): HTMLElement {
-    const container = document.querySelector<HTMLElement>(selector);
-    if (!container) throw new Error(`Mount target not found: ${selector}`);
-    // A second mount on the same instance releases the first one, so destroy() later frees everything.
-    this.release();
+  private async syncPayment({ paymentReference, expireAt }: CreatePaymentResponse, wrapper: HTMLElement): Promise<void> {
+    let { outcome } = await this.base.processor.getPaymentStatus(paymentReference);
+    if (this.wrapper !== wrapper) return;
+
+    const status = wrapper.querySelector<HTMLElement>("[data-monei-status]")!;
+    const deadline = expireAt === undefined ? Date.now() : expireAt * 1_000;
+    try {
+      while (outcome === "processing" && Date.now() < deadline) {
+        status.textContent = "Payment in progress";
+        const delay = Math.min(SYNC_INTERVAL_MS, deadline - Date.now());
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        if (this.wrapper !== wrapper) return;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        try {
+          ({ outcome } = await this.base.processor.getPaymentStatus(paymentReference, AbortSignal.timeout(remaining)));
+        } catch {
+          // A failed poll leaves the payment in progress until the next sync or the deadline.
+        }
+        if (this.wrapper !== wrapper) return;
+      }
+    } finally {
+      status.textContent = "";
+    }
+
+    const isSuccess = outcome === "success";
+    if (!isSuccess) this.showError("The payment could not be completed. Try again.");
+    this.base.onComplete({ isSuccess, paymentReference });
+  }
+
+  protected async mountWrapper(target: string | HTMLElement, markup: string): Promise<HTMLElement> {
+    const container = typeof target === "string" ? document.querySelector<HTMLElement>(target) : target;
+    if (!container) throw new Error(`Mount target not found: ${target}`);
+    const release = this.release();
     const wrapper = document.createElement("div");
     wrapper.className = styles.wrapper;
-    wrapper.innerHTML = markup;
+    wrapper.innerHTML = markup + '<div data-monei-error role="alert"></div><div data-monei-status role="status"></div>';
     container.prepend(wrapper);
     this.wrapper = wrapper;
+    await release;
     return wrapper;
   }
 
+  protected showError(message: string): void {
+    const errorEl = this.wrapper?.querySelector<HTMLElement>("[data-monei-error]");
+    if (errorEl) errorEl.textContent = message;
+  }
+
+  protected reportError(error: unknown, paymentReference?: string): void {
+    this.showError(errorMessage(error));
+    this.base.onError(error, paymentReference ? { paymentReference } : undefined);
+  }
+
   protected async beforeSubmit(): Promise<{ storePaymentDetails?: boolean }> {
-    return (await this.onPayButtonClick?.()) ?? {};
+    return (await this.options.onPayButtonClick?.()) ?? {};
   }
 }

@@ -22,13 +22,13 @@ describe("MoneiPaymentEnabler", () => {
   test("reads the account id from the processor, never from the page", async () => {
     const enabler = make();
     const { baseOptions } = await enabler.setupData;
-    expect(baseOptions.accountId).toBe("acc_1");
+    expect(baseOptions.config.accountId).toBe("acc_1");
     expect(baseOptions.monei).toBe(fakeMonei);
   });
 
   test("exposes exactly the supported component builders", async () => {
     const enabler = make();
-    for (const type of ["card", "bizum", "applePay", "googlePay"]) {
+    for (const type of ["card", "bizum", "paypal", "applePay", "googlePay"]) {
       await expect(enabler.createComponentBuilder(type)).resolves.toBeDefined();
     }
     await expect(enabler.createComponentBuilder("sepaDirectDebit")).rejects.toThrow(/not supported/);
@@ -38,10 +38,11 @@ describe("MoneiPaymentEnabler", () => {
     await expect(enabler.isStoredPaymentMethodsEnabled()).resolves.toBe(false);
   });
 
-  test("wallets have no Checkout submit button; card and Bizum do", async () => {
+  test("Checkout submits card fields and leaves Bizum, PayPal and wallets to their MONEI buttons", async () => {
     const enabler = make();
     expect((await enabler.createComponentBuilder("card")).componentHasSubmit).toBe(true);
-    expect((await enabler.createComponentBuilder("bizum")).componentHasSubmit).toBe(true);
+    expect((await enabler.createComponentBuilder("bizum")).componentHasSubmit).toBe(false);
+    expect((await enabler.createComponentBuilder("paypal")).componentHasSubmit).toBe(false);
     expect((await enabler.createComponentBuilder("applePay")).componentHasSubmit).toBe(false);
     expect((await enabler.createComponentBuilder("googlePay")).componentHasSubmit).toBe(false);
   });

@@ -1,9 +1,11 @@
 import { loadMonei } from "../monei/load-monei";
 import { ProcessorClient } from "../monei/processor-client";
+import type { ProcessorConfig } from "../monei/processor-client";
 import type { MoneiSdk } from "../monei/types";
 import { readReturnedPaymentReference } from "../monei/outcome";
 import { CardBuilder } from "../components/payment-methods/card/card";
 import { BizumBuilder } from "../components/payment-methods/bizum/bizum";
+import { PayPalBuilder } from "../components/payment-methods/paypal/paypal";
 import { ApplePayBuilder, GooglePayBuilder } from "../components/payment-methods/wallet/wallet";
 import { DropinEmbeddedBuilder } from "../dropin/dropin-embedded";
 import {
@@ -20,19 +22,18 @@ import {
 export type BaseOptions = {
   monei: MoneiSdk;
   processor: ProcessorClient;
-  processorUrl: string;
-  sessionId: string;
-  accountId: string;
+  config: ProcessorConfig;
   locale?: string;
   countryCode?: string;
   onComplete: (result: PaymentResult) => void;
   onError: (error: unknown, context?: { paymentReference?: string }) => void;
-  onActionRequired?: () => Promise<void>;
+  activePayment?: HTMLElement;
 };
 
 export const SUPPORTED_COMPONENTS = {
   card: CardBuilder,
   bizum: BizumBuilder,
+  paypal: PayPalBuilder,
   applePay: ApplePayBuilder,
   googlePay: GooglePayBuilder,
 } as const;
@@ -45,8 +46,7 @@ export const SUPPORTED_COMPONENTS = {
  *   builder.build({ showPayButton: true }).mount('#bizum');
  *
  * Card data is collected inside MONEI-hosted iframes (MONEI.js), so the storefront stays out of PCI scope.
- * Bizum and 3DS challenges redirect; on return the enabler reads the payment back from the processor and
- * calls onComplete, so the host page needs no extra code.
+ * MONEI.js handles onsite confirmation, including any challenge. The processor syncs the result.
  */
 export class MoneiPaymentEnabler implements PaymentEnabler {
   readonly setupData: Promise<{ baseOptions: BaseOptions }>;
@@ -65,14 +65,11 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
     const baseOptions: BaseOptions = {
       monei,
       processor,
-      processorUrl: options.processorUrl,
-      sessionId: options.sessionId,
-      accountId: config.accountId,
+      config,
       locale: options.locale,
       countryCode: options.countryCode,
       onComplete: options.onComplete ?? (() => {}),
       onError: options.onError ?? (() => {}),
-      onActionRequired: options.onActionRequired,
     };
 
     await MoneiPaymentEnabler.handleRedirectReturn(baseOptions);

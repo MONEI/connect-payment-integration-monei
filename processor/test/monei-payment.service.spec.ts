@@ -259,7 +259,7 @@ describe('Task 8 payment routes', () => {
     const url = `https://shop.example.com/checkout?existing=value&ctPaymentReference=${newPaymentId}`;
 
     expect(result.statusCode).toBe(200);
-    expect(result.json()).toEqual({ paymentReference: newPaymentId, moneiPaymentId: newMoneiId });
+    expect(result.json()).toMatchObject({ paymentReference: newPaymentId, moneiPaymentId: newMoneiId });
     expect(cancelMonei).toHaveBeenCalledExactlyOnceWith(
       pending.interfaceId,
       {},
@@ -577,10 +577,10 @@ describe('Task 8 payment routes', () => {
       amount: 100,
       currency: 'EUR',
       methods: [
-        { method: 'card', mode: 'onsite' },
-        { method: 'bizum', mode: 'onsite' },
-        { method: 'mbway', mode: 'hosted' },
-        { method: 'multibanco', mode: 'hosted' },
+        { method: 'card', mode: 'onsite', transactionType: 'SALE' },
+        { method: 'bizum', mode: 'onsite', transactionType: 'SALE' },
+        { method: 'mbway', mode: 'hosted', transactionType: 'SALE' },
+        { method: 'multibanco', mode: 'hosted', transactionType: 'SALE' },
       ],
       storedPaymentMethodsConfig: { isEnabled: false },
     });
@@ -590,5 +590,29 @@ describe('Task 8 payment routes', () => {
 
     expect((await create()).statusCode).toBe(200);
     expect(createMonei.mock.calls[0][0].sessionId).toBe(publicConfig.sessionId);
+  });
+
+  test('exposes AUTH to PayPal before tokenization and keeps Bizum on SALE', async () => {
+    config.moneiTransactionType = 'AUTH';
+    config.moneiMethods.set('paypal', 'onsite');
+
+    const result = await server.inject({ method: 'GET', url: '/operations/config' });
+
+    expect(result.statusCode).toBe(200);
+    expect(result.json().methods).toEqual(
+      expect.arrayContaining([
+        { method: 'paypal', mode: 'onsite', transactionType: 'AUTH' },
+        { method: 'bizum', mode: 'onsite', transactionType: 'SALE' },
+      ]),
+    );
+  });
+
+  test('returns the exact MONEI onsite deadline so the enabler can stop polling', async () => {
+    const result = await create();
+    const [{ expireAt }] = createMonei.mock.calls[0];
+
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toHaveProperty('expireAt', expireAt);
+    expect(expireAt).toEqual(expect.any(Number));
   });
 });

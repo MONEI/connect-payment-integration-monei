@@ -9,6 +9,7 @@ export const ConfigResponseSchema = Type.Object({
     Type.Object({
       method: Type.String(),
       mode: Type.Union([Type.Literal('onsite'), Type.Literal('hosted')]),
+      transactionType: Type.Union([Type.Literal('SALE'), Type.Literal('AUTH')]),
     }),
   ),
   storedPaymentMethodsConfig: Type.Object({ isEnabled: Type.Boolean() }),

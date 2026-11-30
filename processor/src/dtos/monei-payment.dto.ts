@@ -19,6 +19,7 @@ export const PaymentRequestSchema = Type.Object({
 export const PaymentResponseSchema = Type.Object({
   paymentReference: Type.String(),
   moneiPaymentId: Type.String(),
+  expireAt: Type.Optional(Type.Integer()),
   redirectUrl: Type.Optional(Type.String()),
 });
 

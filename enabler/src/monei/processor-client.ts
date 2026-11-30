@@ -3,30 +3,27 @@
  * the processor derives cart, amount and customer from it, so nothing here is trusted server-side.
  */
 
+import type { MoneiMethod, TransactionType } from "./types";
+
 export type ProcessorConfig = {
   accountId: string;
   sessionId: string;
   amount: number;
   currency: string;
-  methods: { method: string; mode: "onsite" | "hosted" }[];
+  methods: { method: string; mode: "onsite" | "hosted"; transactionType: TransactionType }[];
   storedPaymentMethodsConfig?: { isEnabled: boolean };
 };
 
-export type PaymentAmount = { centAmount: number; currencyCode: string; fractionDigits: number };
-
 export type CreatePaymentRequest = {
-  paymentMethod: {
-    type: "card" | "bizum" | "applePay" | "googlePay" | "sepaDirectDebit";
-    paymentToken?: string;
-    sessionId?: string;
-    storedPaymentMethodId?: string;
-    storePaymentMethod?: boolean;
-  };
+  method: MoneiMethod;
+  storePaymentMethod?: boolean;
+  storedPaymentMethodId?: string;
 };
 
 export type CreatePaymentResponse = {
   paymentReference: string;
   moneiPaymentId: string;
+  expireAt?: number;
   redirectUrl?: string;
 };
 
@@ -36,6 +33,9 @@ export type PaymentStatusResponse = {
 };
 
 export class ProcessorError extends Error {
+  readonly code?: string;
+  readonly paymentReference?: string;
+
   constructor(
     public readonly status: number,
     public readonly body: unknown,
@@ -43,6 +43,12 @@ export class ProcessorError extends Error {
   ) {
     super(message ?? `Processor request failed with ${status}`);
     this.name = "ProcessorError";
+    if (body && typeof body === "object") {
+      if ("code" in body && typeof body.code === "string") this.code = body.code;
+      if ("paymentReference" in body && typeof body.paymentReference === "string") {
+        this.paymentReference = body.paymentReference;
+      }
+    }
   }
 }
 
@@ -57,24 +63,15 @@ export class ProcessorClient {
     return this.request<ProcessorConfig>("GET", "/operations/config");
   }
 
-  getPaymentAmount(): Promise<PaymentAmount> {
-    return this.request<PaymentAmount>("GET", "/payment-amount");
+  createPayment({ method, storePaymentMethod, storedPaymentMethodId }: CreatePaymentRequest): Promise<CreatePaymentResponse> {
+    return this.request<CreatePaymentResponse>("POST", "/payments", { method, storePaymentMethod, storedPaymentMethodId });
   }
 
-  createPayment(body: CreatePaymentRequest): Promise<CreatePaymentResponse> {
-    const { type, storePaymentMethod, storedPaymentMethodId } = body.paymentMethod;
-    return this.request<CreatePaymentResponse>("POST", "/payments", {
-      method: type,
-      storePaymentMethod,
-      storedPaymentMethodId,
-    });
+  getPaymentStatus(paymentReference: string, signal?: AbortSignal): Promise<PaymentStatusResponse> {
+    return this.request<PaymentStatusResponse>("POST", `/payments/${encodeURIComponent(paymentReference)}/sync`, undefined, signal);
   }
 
-  getPaymentStatus(paymentReference: string): Promise<PaymentStatusResponse> {
-    return this.request<PaymentStatusResponse>("POST", `/payments/${encodeURIComponent(paymentReference)}/sync`);
-  }
-
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const res = await this.fetchFn(`${this.processorUrl.replace(/\/$/, "")}${path}`, {
       method,
       headers: {
@@ -82,6 +79,7 @@ export class ProcessorClient {
         "X-Session-Id": this.sessionId,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
     });
     const text = await res.text();
     let parsed: unknown;
@@ -91,10 +89,9 @@ export class ProcessorClient {
       parsed = text;
     }
     if (!res.ok) {
-      const message =
-        parsed && typeof parsed === "object" && "message" in parsed
-          ? String((parsed as { message: unknown }).message)
-          : undefined;
+      const message = parsed && typeof parsed === "object" && "message" in parsed && typeof parsed.message === "string"
+        ? parsed.message
+        : undefined;
       throw new ProcessorError(res.status, parsed, message);
     }
     return parsed as T;
