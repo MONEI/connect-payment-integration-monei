@@ -28,7 +28,7 @@ deployAs:
           required: true
           default: https://session.europe-west1.gcp.commercetools.com
         - key: CTP_CHECKOUT_URL
-          description: Checkout API URL
+          description: Checkout API URL (example - https://checkout.europe-west1.gcp.commercetools.com).
           required: true
           default: https://checkout.europe-west1.gcp.commercetools.com
         - key: CTP_JWKS_URL

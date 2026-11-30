@@ -43,7 +43,7 @@ Return URL: the enabler sends the current page URL with `ctPaymentReference={pay
 ```bash
 npm install
 npm run lint
-npm test        # jest, no DOM needed
+npm test        # Vitest, no DOM needed
 npm run build   # tsc + vite → public/
 ```
 

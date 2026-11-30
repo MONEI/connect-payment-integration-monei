@@ -1,0 +1,73 @@
+// @vitest-environment happy-dom
+import { describe, expect, test, vi } from "vitest";
+import { CardBuilder } from "../src/components/payment-methods/card/card";
+import { DropinEmbeddedBuilder } from "../src/dropin/dropin-embedded";
+import type { BaseOptions } from "../src/payment-enabler/payment-enabler-monei";
+
+describe("component lifecycle", () => {
+  // Bug: a second mount() overwrote the first MONEI component, so destroy() never released it.
+  test("a second mount releases the first, and destroy releases the last", async () => {
+    document.body.innerHTML = '<div id="target"></div>';
+    const created: { destroy: ReturnType<typeof vi.fn> }[] = [];
+    const monei = {
+      CardInput: vi.fn(() => {
+        const component = { render: vi.fn(), destroy: vi.fn(), submit: vi.fn() };
+        created.push(component);
+        return component;
+      }),
+    };
+    const card = new CardBuilder({ monei } as unknown as BaseOptions).build({});
+
+    await card.mount("#target");
+    await card.mount("#target");
+
+    expect(created[0].destroy).toHaveBeenCalledTimes(1);
+    expect(document.querySelectorAll("#monei-card-input")).toHaveLength(1);
+
+    await card.destroy();
+
+    expect(created[1].destroy).toHaveBeenCalledTimes(1);
+    expect(document.querySelectorAll("#monei-card-input")).toHaveLength(0);
+  });
+
+  // Bug: a second drop-in mount left the first drop-in wrapper and its card component alive.
+  test("a second drop-in mount leaves one drop-in and releases the first card", async () => {
+    document.body.innerHTML = '<div id="target"></div>';
+    const cards: { destroy: ReturnType<typeof vi.fn> }[] = [];
+    const monei = {
+      CardInput: vi.fn(() => {
+        const component = { render: vi.fn(), destroy: vi.fn(), submit: vi.fn() };
+        cards.push(component);
+        return component;
+      }),
+    };
+    const dropin = new DropinEmbeddedBuilder({ monei, countryCode: "FR" } as unknown as BaseOptions).build({});
+
+    await dropin.mount("#target");
+    await dropin.mount("#target");
+
+    expect(document.querySelectorAll("#monei-dropin")).toHaveLength(1);
+    expect(cards[0].destroy).toHaveBeenCalledTimes(1);
+    expect(cards[1].destroy).not.toHaveBeenCalled();
+  });
+
+  // Bug: a remount kept `complete` from the earlier card fields, so empty new fields passed validation.
+  test("a remounted card is not valid until its new fields are complete", async () => {
+    document.body.innerHTML = '<div id="target"></div>';
+    let onChange: ((event: { complete?: boolean }) => void) | undefined;
+    const monei = {
+      CardInput: vi.fn((options: { onChange: (event: { complete?: boolean }) => void }) => {
+        onChange = options.onChange;
+        return { render: vi.fn(), destroy: vi.fn(), submit: vi.fn() };
+      }),
+    };
+    const card = new CardBuilder({ monei } as unknown as BaseOptions).build({});
+
+    await card.mount("#target");
+    onChange?.({ complete: true });
+    expect(await card.isValid?.()).toBe(true);
+
+    await card.mount("#target");
+    expect(await card.isValid?.()).toBe(false);
+  });
+});

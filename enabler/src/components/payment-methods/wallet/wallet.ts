@@ -1,8 +1,6 @@
 import { ComponentOptions, PaymentComponent, PaymentComponentBuilder } from "../../../payment-enabler/payment-enabler";
 import type { BaseOptions } from "../../../payment-enabler/payment-enabler-monei";
-import type { MoneiComponent } from "../../../monei/types";
 import { BaseComponent, MoneiMethod } from "../../base";
-import styles from "../../../style/style.module.scss";
 
 abstract class WalletBuilder implements PaymentComponentBuilder {
   /** The wallet sheet is the submit; Checkout must not render its own pay button for these. */
@@ -26,8 +24,6 @@ export class GooglePayBuilder extends WalletBuilder {
  * supports; the approved wallet token goes to the processor exactly like a card token.
  */
 export class Wallet extends BaseComponent {
-  private component?: MoneiComponent;
-
   constructor(method: MoneiMethod, baseOptions: BaseOptions, componentOptions: ComponentOptions) {
     super(method, baseOptions, componentOptions);
   }
@@ -42,9 +38,9 @@ export class Wallet extends BaseComponent {
   }
 
   async mount(selector: string): Promise<void> {
-    const container = this.resolveContainer(selector);
-    container.insertAdjacentHTML("afterbegin", `<div class="${styles.wrapper}"><div id="monei-wallet-button"></div></div>`);
+    const wrapper = this.mountWrapper(selector, '<div id="monei-wallet-button"></div>');
     const amount = await this.base.processor.getPaymentAmount();
+    if (this.wrapper !== wrapper) return;
     this.component = this.base.monei.PaymentRequest({
       accountId: this.base.accountId,
       sessionId: this.base.sessionId,
@@ -61,7 +57,7 @@ export class Wallet extends BaseComponent {
       },
       onError: (error) => this.base.onError(error),
     });
-    this.component.render(container.querySelector<HTMLElement>("#monei-wallet-button")!);
+    this.component.render(wrapper.querySelector<HTMLElement>("#monei-wallet-button")!);
   }
 
   async submit(_opts: { storePaymentDetails?: boolean } = {}): Promise<void> {

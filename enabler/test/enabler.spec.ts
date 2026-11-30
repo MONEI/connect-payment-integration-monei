@@ -1,4 +1,4 @@
-import { describe, expect, jest, test } from "@jest/globals";
+import { describe, expect, test, vi } from "vitest";
 import { MoneiPaymentEnabler } from "../src/payment-enabler/payment-enabler-monei";
 import { ProcessorClient } from "../src/monei/processor-client";
 import type { MoneiSdk } from "../src/monei/types";
@@ -7,12 +7,12 @@ import { DropinType } from "../src/payment-enabler/payment-enabler";
 const fakeMonei = {} as MoneiSdk;
 const processorWith = (over: Partial<ProcessorClient> = {}) =>
   ({
-    getConfig: jest.fn(async () => ({ clientKey: "acc_1", environment: "test" })),
-    getPaymentStatus: jest.fn(async () => ({ paymentReference: "ct1", moneiPaymentId: "mp1", status: "SUCCEEDED" })),
+    getConfig: vi.fn(async () => ({ clientKey: "acc_1", environment: "test" })),
+    getPaymentStatus: vi.fn(async () => ({ paymentReference: "ct1", moneiPaymentId: "mp1", status: "SUCCEEDED" })),
     ...over,
   }) as unknown as ProcessorClient;
 
-const make = (processor = processorWith(), onComplete = jest.fn(), onError = jest.fn()) =>
+const make = (processor = processorWith(), onComplete = vi.fn(), onError = vi.fn()) =>
   new MoneiPaymentEnabler(
     { processorUrl: "https://p", sessionId: "s", onComplete, onError },
     { processor, loadMonei: async () => fakeMonei },
@@ -49,7 +49,7 @@ describe("MoneiPaymentEnabler", () => {
 
   describe("redirect return", () => {
     test("reports success once the processor confirms the payment", async () => {
-      const onComplete = jest.fn();
+      const onComplete = vi.fn();
       const processor = processorWith();
       const { baseOptions } = await make(processor, onComplete).setupData;
       await MoneiPaymentEnabler.handleRedirectReturn(baseOptions, "https://shop/checkout?ctPaymentReference=ct1");
@@ -58,18 +58,18 @@ describe("MoneiPaymentEnabler", () => {
     });
 
     test("reports failure for FAILED/EXPIRED and stays quiet while PENDING", async () => {
-      const onComplete = jest.fn();
+      const onComplete = vi.fn();
       const processor = processorWith({
-        getPaymentStatus: jest.fn(async () => ({ paymentReference: "ct1", moneiPaymentId: "mp1", status: "EXPIRED" })),
+        getPaymentStatus: vi.fn(async () => ({ paymentReference: "ct1", moneiPaymentId: "mp1", status: "EXPIRED" })),
       } as unknown as Partial<ProcessorClient>);
       const { baseOptions } = await make(processor, onComplete).setupData;
       await MoneiPaymentEnabler.handleRedirectReturn(baseOptions, "https://shop/x?ctPaymentReference=ct1");
       expect(onComplete).toHaveBeenCalledWith({ isSuccess: false, paymentReference: "ct1" });
 
       const pending = processorWith({
-        getPaymentStatus: jest.fn(async () => ({ paymentReference: "ct1", moneiPaymentId: "mp1", status: "PENDING" })),
+        getPaymentStatus: vi.fn(async () => ({ paymentReference: "ct1", moneiPaymentId: "mp1", status: "PENDING" })),
       } as unknown as Partial<ProcessorClient>);
-      const quiet = jest.fn();
+      const quiet = vi.fn();
       const { baseOptions: b2 } = await make(pending, quiet).setupData;
       await MoneiPaymentEnabler.handleRedirectReturn(b2, "https://shop/x?ctPaymentReference=ct1");
       expect(quiet).not.toHaveBeenCalled();
@@ -83,9 +83,9 @@ describe("MoneiPaymentEnabler", () => {
     });
 
     test("routes processor errors to onError with the reference", async () => {
-      const onError = jest.fn();
-      const processor = processorWith({ getPaymentStatus: jest.fn(async () => { throw new Error("down"); }) } as unknown as Partial<ProcessorClient>);
-      const { baseOptions } = await make(processor, jest.fn(), onError).setupData;
+      const onError = vi.fn();
+      const processor = processorWith({ getPaymentStatus: vi.fn(async () => { throw new Error("down"); }) } as unknown as Partial<ProcessorClient>);
+      const { baseOptions } = await make(processor, vi.fn(), onError).setupData;
       await MoneiPaymentEnabler.handleRedirectReturn(baseOptions, "https://shop/x?ctPaymentReference=ct1");
       expect(onError).toHaveBeenCalledWith(expect.any(Error), { paymentReference: "ct1" });
     });

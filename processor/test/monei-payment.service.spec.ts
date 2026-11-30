@@ -1,7 +1,6 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { Payment } from '@commercetools/platform-sdk';
-import { DefaultCartService } from '@commercetools/connect-payments-sdk/dist/commercetools/services/ct-cart.service';
-import { DefaultPaymentService } from '@commercetools/connect-payments-sdk/dist/commercetools/services/ct-payment.service';
+import type { Payment } from '@commercetools/connect-payments-sdk';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { Mocked, MockInstance } from 'vitest';
 import * as Config from '../src/config/config';
 import * as FastifyContext from '../src/libs/fastify/context/context';
 import { MoneiClient } from '../src/libs/monei/client';
@@ -11,17 +10,17 @@ import { MoneiPaymentService } from '../src/services/monei-payment.service';
 import { mockGetCartResult } from './utils/mock-cart-data';
 import { mockGetPaymentResult, mockGetPaymentResultWithoutTransactions } from './utils/mock-payment-results';
 
+const originalConfig = { ...Config.config };
 const baseConfig = {
-  ...Config.config,
   moneiApiKey: 'pk_test_key',
   moneiAccountId: 'acc_123',
-  moneiEnvironment: 'test' as const,
+  moneiEnvironment: 'test',
   moneiPaymentMethodsEnabled: 'bizum,card,applePay',
   connectServiceUrl: 'https://processor.example.com',
   merchantReturnUrl: 'https://shop.example.com/return',
   storedPaymentMethodsEnabled: 'false',
-  moneiTransactionType: 'SALE' as const,
-};
+  moneiTransactionType: 'SALE',
+} satisfies Partial<typeof Config.config>;
 
 const moneiPayment = (over: Partial<MoneiPayment> = {}): MoneiPayment => ({
   id: 'mp_1',
@@ -35,36 +34,36 @@ const moneiPayment = (over: Partial<MoneiPayment> = {}): MoneiPayment => ({
 
 const fakeClient = () =>
   ({
-    createPayment: jest.fn<MoneiClient['createPayment']>(),
-    confirmPayment: jest.fn<MoneiClient['confirmPayment']>(),
-    getPayment: jest.fn<MoneiClient['getPayment']>(),
-    capturePayment: jest.fn<MoneiClient['capturePayment']>(),
-    cancelPayment: jest.fn<MoneiClient['cancelPayment']>(),
-    refundPayment: jest.fn<MoneiClient['refundPayment']>(),
-  }) as unknown as jest.Mocked<MoneiClient>;
+    createPayment: vi.fn<MoneiClient['createPayment']>(),
+    confirmPayment: vi.fn<MoneiClient['confirmPayment']>(),
+    getPayment: vi.fn<MoneiClient['getPayment']>(),
+    capturePayment: vi.fn<MoneiClient['capturePayment']>(),
+    cancelPayment: vi.fn<MoneiClient['cancelPayment']>(),
+    refundPayment: vi.fn<MoneiClient['refundPayment']>(),
+  }) as unknown as Mocked<MoneiClient>;
 
 describe('MoneiPaymentService', () => {
-  let client: jest.Mocked<MoneiClient>;
+  let client: Mocked<MoneiClient>;
   let service: MoneiPaymentService;
-  let createCtPayment: jest.SpiedFunction<DefaultPaymentService['createPayment']>;
-  let updateCtPayment: jest.SpiedFunction<DefaultPaymentService['updatePayment']>;
+  let createCtPayment: MockInstance<(typeof paymentSDK.ctPaymentService)['createPayment']>;
+  let updateCtPayment: MockInstance<(typeof paymentSDK.ctPaymentService)['updatePayment']>;
 
   beforeEach(() => {
-    jest.spyOn(Config, 'getConfig').mockReturnValue(baseConfig);
-    jest.spyOn(FastifyContext, 'getCartIdFromContext').mockReturnValue('cart-1');
-    jest.spyOn(FastifyContext, 'getCheckoutTransactionItemIdFromContext').mockReturnValue(undefined);
-    jest.spyOn(FastifyContext, 'getMerchantReturnUrlFromContext').mockReturnValue(undefined);
-    jest.spyOn(DefaultCartService.prototype, 'getCart').mockResolvedValue(mockGetCartResult());
-    jest.spyOn(DefaultCartService.prototype, 'addPayment').mockResolvedValue(mockGetCartResult());
-    jest
-      .spyOn(DefaultCartService.prototype, 'getPaymentAmount')
-      .mockResolvedValue({ centAmount: 150000, currencyCode: 'EUR', fractionDigits: 2 });
-    createCtPayment = jest
-      .spyOn(DefaultPaymentService.prototype, 'createPayment')
+    Object.assign(Config.config, baseConfig);
+    vi.spyOn(FastifyContext, 'getCartIdFromContext').mockReturnValue('cart-1');
+    vi.spyOn(FastifyContext, 'getCheckoutTransactionItemIdFromContext').mockReturnValue(undefined);
+    vi.spyOn(FastifyContext, 'getMerchantReturnUrlFromContext').mockReturnValue(undefined);
+    vi.spyOn(paymentSDK.ctCartService, 'getCart').mockResolvedValue(mockGetCartResult());
+    vi.spyOn(paymentSDK.ctCartService, 'addPayment').mockResolvedValue(mockGetCartResult());
+    vi.spyOn(paymentSDK.ctCartService, 'getPaymentAmount').mockResolvedValue({
+      centAmount: 150000,
+      currencyCode: 'EUR',
+      fractionDigits: 2,
+    });
+    createCtPayment = vi
+      .spyOn(paymentSDK.ctPaymentService, 'createPayment')
       .mockResolvedValue(mockGetPaymentResultWithoutTransactions);
-    updateCtPayment = jest
-      .spyOn(DefaultPaymentService.prototype, 'updatePayment')
-      .mockResolvedValue(mockGetPaymentResult);
+    updateCtPayment = vi.spyOn(paymentSDK.ctPaymentService, 'updatePayment').mockResolvedValue(mockGetPaymentResult);
 
     client = fakeClient();
     service = new MoneiPaymentService({
@@ -77,7 +76,8 @@ describe('MoneiPaymentService', () => {
   });
 
   afterEach(() => {
-    jest.restoreAllMocks();
+    Object.assign(Config.config, originalConfig);
+    vi.restoreAllMocks();
   });
 
   describe('createPayment', () => {
@@ -142,7 +142,7 @@ describe('MoneiPaymentService', () => {
       await create();
       expect(client.createPayment.mock.calls[0][0].completeUrl).toBe('https://shop.example.com/return');
 
-      jest.spyOn(FastifyContext, 'getMerchantReturnUrlFromContext').mockReturnValue('https://shop.example.com/session');
+      vi.spyOn(FastifyContext, 'getMerchantReturnUrlFromContext').mockReturnValue('https://shop.example.com/session');
       await create();
       expect(client.createPayment.mock.calls[1][0].completeUrl).toBe('https://shop.example.com/session');
     });
@@ -163,7 +163,7 @@ describe('MoneiPaymentService', () => {
     });
 
     test('MONEI_TRANSACTION_TYPE=AUTH authorizes cards and Bizum, and records an Authorization', async () => {
-      jest.spyOn(Config, 'getConfig').mockReturnValue({ ...baseConfig, moneiTransactionType: 'AUTH' });
+      Config.config.moneiTransactionType = 'AUTH';
       client.createPayment.mockResolvedValue(moneiPayment({ status: 'AUTHORIZED', transactionType: 'AUTH' }));
 
       await service.createPayment({ data: { paymentMethod: { type: 'card' as never } } });
@@ -177,18 +177,15 @@ describe('MoneiPaymentService', () => {
     });
 
     test('SEPA Direct Debit is always a SALE, because MONEI cannot authorize it', async () => {
-      jest.spyOn(Config, 'getConfig').mockReturnValue({
-        ...baseConfig,
-        moneiTransactionType: 'AUTH',
-        moneiPaymentMethodsEnabled: 'sepaDirectDebit',
-      });
+      Config.config.moneiTransactionType = 'AUTH';
+      Config.config.moneiPaymentMethodsEnabled = 'sepaDirectDebit';
       client.createPayment.mockResolvedValue(moneiPayment());
       await service.createPayment({ data: { paymentMethod: { type: 'sepaDirectDebit' as never } } });
       expect(client.createPayment.mock.calls[0][0].transactionType).toBe('SALE');
     });
 
     test('SEPA Direct Debit is sent to MONEI as `sepa`', async () => {
-      jest.spyOn(Config, 'getConfig').mockReturnValue({ ...baseConfig, moneiPaymentMethodsEnabled: 'sepaDirectDebit' });
+      Config.config.moneiPaymentMethodsEnabled = 'sepaDirectDebit';
       client.createPayment.mockResolvedValue(moneiPayment());
       await service.createPayment({ data: { paymentMethod: { type: 'sepaDirectDebit' as never } } });
       expect(client.createPayment.mock.calls[0][0].allowedPaymentMethods).toEqual(['sepa']);
@@ -317,8 +314,8 @@ describe('MoneiPaymentService', () => {
     };
 
     test('SUCCEEDED moves the CT Payment to Charge/Success, looked up by interfaceId', async () => {
-      const find = jest
-        .spyOn(DefaultPaymentService.prototype, 'findPaymentsByInterfaceId')
+      const find = vi
+        .spyOn(paymentSDK.ctPaymentService, 'findPaymentsByInterfaceId')
         .mockResolvedValue([pendingCtPayment]);
       const res = await service.applyMoneiPayment(moneiPayment({ status: 'SUCCEEDED' }));
       expect(find).toHaveBeenCalledWith({ interfaceId: 'mp_1' });
@@ -332,19 +329,17 @@ describe('MoneiPaymentService', () => {
     });
 
     test('is idempotent: a state already on the Payment is not added twice', async () => {
-      jest
-        .spyOn(DefaultPaymentService.prototype, 'findPaymentsByInterfaceId')
-        .mockResolvedValue([
-          { ...pendingCtPayment, transactions: [{ ...pendingCtPayment.transactions[0], state: 'Success' }] },
-        ]);
+      vi.spyOn(paymentSDK.ctPaymentService, 'findPaymentsByInterfaceId').mockResolvedValue([
+        { ...pendingCtPayment, transactions: [{ ...pendingCtPayment.transactions[0], state: 'Success' }] },
+      ]);
       const res = await service.applyMoneiPayment(moneiPayment({ status: 'SUCCEEDED' }));
       expect(updateCtPayment).not.toHaveBeenCalled();
       expect(res.applied).toBe(false);
     });
 
     test('falls back to orderId (= CT payment id) when interfaceId lookup finds nothing', async () => {
-      jest.spyOn(DefaultPaymentService.prototype, 'findPaymentsByInterfaceId').mockResolvedValue([]);
-      const get = jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockResolvedValue(pendingCtPayment);
+      vi.spyOn(paymentSDK.ctPaymentService, 'findPaymentsByInterfaceId').mockResolvedValue([]);
+      const get = vi.spyOn(paymentSDK.ctPaymentService, 'getPayment').mockResolvedValue(pendingCtPayment);
       const res = await service.applyMoneiPayment(moneiPayment({ status: 'FAILED', orderId: pendingCtPayment.id }));
       expect(get).toHaveBeenCalledWith({ id: pendingCtPayment.id });
       expect(updateCtPayment).toHaveBeenCalledWith(
@@ -354,8 +349,8 @@ describe('MoneiPaymentService', () => {
     });
 
     test('unknown payments are acknowledged without touching commercetools', async () => {
-      jest.spyOn(DefaultPaymentService.prototype, 'findPaymentsByInterfaceId').mockResolvedValue([]);
-      jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockRejectedValue(new Error('404'));
+      vi.spyOn(paymentSDK.ctPaymentService, 'findPaymentsByInterfaceId').mockResolvedValue([]);
+      vi.spyOn(paymentSDK.ctPaymentService, 'getPayment').mockRejectedValue(new Error('404'));
       const res = await service.applyMoneiPayment(moneiPayment({ status: 'SUCCEEDED', orderId: 'nope' }));
       expect(updateCtPayment).not.toHaveBeenCalled();
       expect(res).toEqual({ applied: false });
@@ -374,7 +369,7 @@ describe('MoneiPaymentService', () => {
           },
         ],
       };
-      jest.spyOn(DefaultPaymentService.prototype, 'findPaymentsByInterfaceId').mockResolvedValue([paid]);
+      vi.spyOn(paymentSDK.ctPaymentService, 'findPaymentsByInterfaceId').mockResolvedValue([paid]);
       await service.applyMoneiPayment(moneiPayment({ status: 'PARTIALLY_REFUNDED', refundedAmount: 50000 }));
       expect(updateCtPayment).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -388,7 +383,7 @@ describe('MoneiPaymentService', () => {
     });
 
     test('PAID_OUT is ignored', async () => {
-      jest.spyOn(DefaultPaymentService.prototype, 'findPaymentsByInterfaceId').mockResolvedValue([pendingCtPayment]);
+      vi.spyOn(paymentSDK.ctPaymentService, 'findPaymentsByInterfaceId').mockResolvedValue([pendingCtPayment]);
       const res = await service.applyMoneiPayment(moneiPayment({ status: 'PAID_OUT' }));
       expect(updateCtPayment).not.toHaveBeenCalled();
       expect(res.applied).toBe(false);
@@ -403,8 +398,8 @@ describe('MoneiPaymentService', () => {
       }) as ReturnType<typeof mockGetCartResult>;
 
     test('syncs a payment attached to the session cart', async () => {
-      jest.spyOn(DefaultCartService.prototype, 'getCart').mockResolvedValue(cartWith(mockGetPaymentResult.id));
-      jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockResolvedValue(mockGetPaymentResult);
+      vi.spyOn(paymentSDK.ctCartService, 'getCart').mockResolvedValue(cartWith(mockGetPaymentResult.id));
+      vi.spyOn(paymentSDK.ctPaymentService, 'getPayment').mockResolvedValue(mockGetPaymentResult);
       client.getPayment.mockResolvedValue(moneiPayment({ id: 'mp_1', status: 'SUCCEEDED' }));
       await expect(service.getPaymentStatus(mockGetPaymentResult.id)).resolves.toEqual({
         moneiPaymentId: 'mp_1',
@@ -414,8 +409,8 @@ describe('MoneiPaymentService', () => {
 
     test('refuses a payment that is not on the session cart, without calling MONEI', async () => {
       // A shopper session must not read or sync another shopper's payment by guessing its id.
-      jest.spyOn(DefaultCartService.prototype, 'getCart').mockResolvedValue(cartWith('other-payment'));
-      const getCtPayment = jest.spyOn(DefaultPaymentService.prototype, 'getPayment');
+      vi.spyOn(paymentSDK.ctCartService, 'getCart').mockResolvedValue(cartWith('other-payment'));
+      const getCtPayment = vi.spyOn(paymentSDK.ctPaymentService, 'getPayment');
       await expect(service.getPaymentStatus(mockGetPaymentResult.id)).rejects.toThrow();
       expect(getCtPayment).not.toHaveBeenCalled();
       expect(client.getPayment).not.toHaveBeenCalled();
@@ -423,18 +418,22 @@ describe('MoneiPaymentService', () => {
   });
 
   describe('getPaymentAmount', () => {
-    test('returns the session cart amount from commercetools', async () => {
+    test('reads the display amount from the current session cart', async () => {
+      const cart = mockGetCartResult();
+      vi.mocked(paymentSDK.ctCartService.getCart).mockResolvedValueOnce(cart);
       await expect(service.getPaymentAmount()).resolves.toEqual({
         centAmount: 150000,
         currencyCode: 'EUR',
         fractionDigits: 2,
       });
+      expect(paymentSDK.ctCartService.getCart).toHaveBeenCalledWith({ id: 'cart-1' });
+      expect(paymentSDK.ctCartService.getPaymentAmount).toHaveBeenCalledWith({ cart });
     });
   });
 
   describe('operations', () => {
     test('config exposes the account id and environment, never the API key', async () => {
-      jest.spyOn(DefaultCartService.prototype, 'getCart').mockResolvedValue(mockGetCartResult());
+      vi.spyOn(paymentSDK.ctCartService, 'getCart').mockResolvedValue(mockGetCartResult());
       const cfg = await service.config();
       expect(cfg).toMatchObject({ clientKey: 'acc_123', environment: 'test' });
       expect(JSON.stringify(cfg)).not.toContain('pk_test_key');

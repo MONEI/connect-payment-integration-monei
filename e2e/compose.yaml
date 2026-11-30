@@ -1,0 +1,70 @@
+name: commercetools-monei-e2e
+
+x-processor-environment: &processor-environment
+  CTP_PROJECT_KEY: ${CTP_PROJECT_KEY:-}
+  CTP_CLIENT_ID: ${CTP_CLIENT_ID:-}
+  CTP_CLIENT_SECRET: ${CTP_CLIENT_SECRET:-}
+  CTP_AUTH_URL: ${CTP_AUTH_URL:-}
+  CTP_API_URL: ${CTP_API_URL:-}
+  CTP_SESSION_URL: https://session.${CTP_REGION:-invalid}.commercetools.com
+  CTP_CHECKOUT_URL: https://checkout.${CTP_REGION:-invalid}.commercetools.com
+  CTP_JWKS_URL: http://jwt-mock:9002/jwt/.well-known/jwks.json
+  CTP_JWT_ISSUER: https://issuer.com
+  MONEI_API_KEY: ${MONEI_TEST_PK_KEY:-}
+  MONEI_ENVIRONMENT: test
+  LOGGER_LEVEL: silent
+
+x-processor: &processor
+  image: commercetools-monei-e2e-processor
+  env_file:
+    - path: .generated/runtime.env
+      required: false
+  depends_on:
+    - jwt-mock
+
+services:
+  processor-sale:
+    <<: *processor
+    profiles: [sale]
+    build:
+      context: ..
+      dockerfile: e2e/apps.Dockerfile
+      target: processor
+    environment:
+      <<: *processor-environment
+      CONNECT_SERVICE_URL: ${E2E_TUNNEL_URL:-}/sale
+      MONEI_TRANSACTION_TYPE: SALE
+      MONEI_PAYMENT_METHODS_ENABLED: card,bizum,paypal,applePay,googlePay
+      STORED_PAYMENT_METHODS_ENABLED: 'true'
+    ports: ['127.0.0.1:18380:8080']
+
+  processor-auth:
+    <<: *processor
+    profiles: [auth]
+    environment:
+      <<: *processor-environment
+      CONNECT_SERVICE_URL: ${E2E_TUNNEL_URL:-}/auth
+      MONEI_TRANSACTION_TYPE: AUTH
+      MONEI_PAYMENT_METHODS_ENABLED: card,paypal
+      STORED_PAYMENT_METHODS_ENABLED: 'false'
+    ports: ['127.0.0.1:18381:8080']
+
+  enabler:
+    build:
+      context: ..
+      dockerfile: e2e/apps.Dockerfile
+      target: enabler
+    ports: ['127.0.0.1:18300:3000']
+
+  jwt-mock:
+    build: ./jwt-mock
+    ports: ['127.0.0.1:18302:9002']
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.10.7
+    command: ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', 'http://callbacks:8080']
+
+  callbacks:
+    image: nginx:1.30.0-alpine
+    volumes:
+      - ./callbacks.conf:/etc/nginx/conf.d/default.conf:ro

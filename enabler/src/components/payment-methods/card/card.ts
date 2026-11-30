@@ -18,7 +18,7 @@ export class CardBuilder implements PaymentComponentBuilder {
  * in the browser and only the token travels to the processor, which creates the payment.
  */
 export class Card extends BaseComponent {
-  private cardInput?: MoneiCardInput;
+  declare protected component?: MoneiCardInput;
   private complete = false;
   private lastError?: string;
   private errorEl?: HTMLElement;
@@ -28,18 +28,18 @@ export class Card extends BaseComponent {
   }
 
   async mount(selector: string): Promise<void> {
-    const container = this.resolveContainer(selector);
-    container.insertAdjacentHTML(
-      "afterbegin",
-      `<div class="${styles.wrapper}">
-         <div id="monei-card-input"></div>
+    // A remount starts with empty card fields, so the earlier validation state must not carry over.
+    this.complete = false;
+    this.lastError = undefined;
+    const wrapper = this.mountWrapper(
+      selector,
+      `<div id="monei-card-input"></div>
          <div id="monei-card-error" class="${styles.hidden}" role="alert" aria-live="assertive"></div>
-         ${this.showPayButton ? `<button type="button" id="monei-card-pay" class="${buttonStyles.button} ${buttonStyles.fullWidth} ${styles.submitButton}">Pay</button>` : ""}
-       </div>`,
+         ${this.showPayButton ? `<button type="button" id="monei-card-pay" class="${buttonStyles.button} ${buttonStyles.fullWidth} ${styles.submitButton}">Pay</button>` : ""}`,
     );
-    this.errorEl = container.querySelector<HTMLElement>("#monei-card-error") ?? undefined;
+    this.errorEl = wrapper.querySelector<HTMLElement>("#monei-card-error") ?? undefined;
 
-    this.cardInput = this.base.monei.CardInput({
+    this.component = this.base.monei.CardInput({
       accountId: this.base.accountId,
       sessionId: this.base.sessionId,
       language: this.base.locale?.slice(0, 2),
@@ -51,12 +51,19 @@ export class Card extends BaseComponent {
       },
       onError: (error) => this.base.onError(error),
     });
-    this.cardInput.render(container.querySelector<HTMLElement>("#monei-card-input")!);
+    this.component.render(wrapper.querySelector<HTMLElement>("#monei-card-input")!);
 
-    container.querySelector("#monei-card-pay")?.addEventListener("click", async (e) => {
+    wrapper.querySelector("#monei-card-pay")?.addEventListener("click", async (e) => {
       e.preventDefault();
       await this.submit(await this.beforeSubmit());
     });
+  }
+
+  async destroy(): Promise<void> {
+    this.errorEl = undefined;
+    this.complete = false;
+    this.lastError = undefined;
+    await super.destroy();
   }
 
   async isValid(): Promise<boolean> {
@@ -68,8 +75,8 @@ export class Card extends BaseComponent {
   }
 
   async submit({ storePaymentDetails }: { storePaymentDetails?: boolean }): Promise<void> {
-    if (!this.cardInput) throw new Error("Card component is not mounted");
-    const result = await this.cardInput.submit();
+    if (!this.component) throw new Error("Card component is not mounted");
+    const result = await this.component.submit();
     if (!result.token) {
       this.showError(result.error ?? "Invalid card details.");
       return;

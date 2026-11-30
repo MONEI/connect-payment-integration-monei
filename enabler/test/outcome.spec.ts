@@ -1,4 +1,4 @@
-import { describe, expect, test } from "@jest/globals";
+import { describe, expect, test } from "vitest";
 import { buildReturnUrl, outcomeOf, readReturnedPaymentReference } from "../src/monei/outcome";
 
 describe("outcome helpers", () => {

@@ -1,0 +1,57 @@
+name: Bump Version and Create PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      BUMP_TYPE:
+        description: "Select the bump type"
+        required: true
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump-version:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Use Node.js from .nvmrc
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+
+      - name: Install modules
+        run: |
+          npm ci --prefix enabler
+          npm version --prefix enabler --no-git-tag-version ${{ inputs.BUMP_TYPE }}
+
+          npm ci --prefix processor
+          npm version --prefix processor --no-git-tag-version ${{ inputs.BUMP_TYPE }}
+
+      - name: Commit changes
+        run: |
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+          git add .
+          git commit -m 'chore: bump version'
+
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          commit-message: "chore: bump version"
+          branch: "bump-version-branch"
+          title: "Bump version"
+          body: "This PR bumps the version. This is executed by a GitHub Action `bump.yaml`."
+          labels: "version bump"
+          sign-commits: true
