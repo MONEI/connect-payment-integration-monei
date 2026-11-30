@@ -3,152 +3,155 @@
 [![CI](https://github.com/MONEI/connect-payment-integration-monei/actions/workflows/ci.yml/badge.svg)](https://github.com/MONEI/connect-payment-integration-monei/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 
-This repository provides a [commercetools Connect](https://docs.commercetools.com/connect) payment integration connector for [MONEI](https://monei.com), enabling merchants to accept Bizum, card payments, Apple Pay, Google Pay, and SEPA Direct Debit through commercetools Composable Commerce.
+The MONEI Connector accepts card, Bizum, PayPal, Apple Pay and Google Pay payments in a commercetools project. It supports capture, cancellation and refunds through commercetools. The processor uses signed callbacks to update payments.
 
-## Overview
+Deploy this version from GitHub with the Connect CLI. Marketplace listing is pending.
 
-[MONEI](https://monei.com) is a Payment Institution licensed by the Banco de España (reg. #6911), providing API-first payment infrastructure for online and in-store commerce across Spain and Europe.
+## Applications
 
-The processor and enabler are built on the [commercetools payment integration template](https://docs.commercetools.com/connect/templates/payment-integration) (`@commercetools/connect-payments-sdk`, Checkout `Enabler` contract).
+- The enabler shows MONEI.js payment components in the storefront. Connect deploys it as an assets application.
+- The processor creates payments and updates commercetools transactions. Connect deploys it as a service application.
 
-> [!WARNING]
-> The connector is covered by unit tests only. It has not been verified end to end against a commercetools project, with [commercetools Checkout](https://docs.commercetools.com/checkout), or with live MONEI payments, and it is not certified on the Connect Marketplace. Deploy it from this repository with the Connect CLI.
+The applications use the commercetools payment integration template. [Payment integration template](https://docs.commercetools.com/connect/templates/payment-integration)
 
-### Supported payment methods
+## Supported payment methods
 
-| Method | Enabler component | Authorize, then capture (`AUTH`) | Refund |
-|--------|-------------------|----------------------------------|--------|
-| Card (Visa, Mastercard) | MONEI.js card input | Yes | Yes |
-| Bizum | MONEI.js Bizum button, or redirect | Yes | Yes |
-| Apple Pay | MONEI.js payment request button | Yes | Yes |
-| Google Pay | MONEI.js payment request button | Yes | Yes |
-| SEPA Direct Debit | None (processor only) | No | Yes |
+| Method     | Entry in `MONEI_METHODS` | Transaction types |
+| ---------- | ------------------------ | ----------------- |
+| Card       | `card:onsite`            | `SALE`, `AUTH`    |
+| Bizum      | `bizum:onsite`           | `SALE`            |
+| PayPal     | `paypal:onsite`          | `SALE`, `AUTH`    |
+| Apple Pay  | `applePay:onsite`        | `SALE`, `AUTH`    |
+| Google Pay | `googlePay:onsite`       | `SALE`, `AUTH`    |
 
-`MONEI_TRANSACTION_TYPE` sets `SALE` (charge at once, the default) or `AUTH` for the whole deployment. You cancel an authorization, or capture it, through `/operations/payment-intents/:id`.
+In `onsite` mode, MONEI.js confirms the payment in the storefront. Use `onsite` for this version. The processor accepts `hosted` in the configuration, but the enabler requires `onsite`. Hosted checkout, MB WAY and Multibanco are pending.
 
-### Key features
+`SALE` charges the shopper at once. `AUTH` reserves the amount for later capture. Bizum always uses `SALE`, including when the connector uses `AUTH`.
 
-- **Multi-acquirer routing** — intelligent routing across Comercia/CaixaBank, GetNet/Santander, and Shift4/Finaro for optimal authorization rates
-- **Bizum** — the only commercetools connector offering native Bizum acquiring, Spain's dominant mobile payment method (28M+ users)
-- **PCI DSS compliant** — card data handled via MONEI.js secure iframes, reducing merchant PCI scope
+Use commercetools to capture or cancel an open authorization. You can capture an authorization once. PayPal requires capture of the full amount. You can refund part or all of a captured payment through commercetools.
 
-## Architecture
+To use Apple Pay, register your storefront domain in the MONEI Dashboard. Wallet buttons appear when MONEI.js reports that the device supports the wallet.
 
-The connector contains two applications:
+## commercetools API client
 
-| Application | Type | Description |
-|-------------|------|-------------|
-| **Enabler** | `assets` | Checkout `Enabler` implementation over MONEI.js: card (hosted iframes), Bizum (request-to-pay or redirect), Apple Pay / Google Pay, embedded drop-in. Bundle `monei-enabler.umd.js`, global `Enabler`. |
-| **Processor** | `service` | Backend service orchestrating payment operations with the [MONEI Payments API](https://docs.monei.com/api). Handles payment creation, capture, refund, cancellation, and webhook event processing. |
+Create an API client with these project-wide scopes for the processor. [Create API clients](https://docs.commercetools.com/merchant-center/developer-settings#api-clients)
 
-Both applications can be hosted on Connect or on alternative platforms, and can be used together with [Checkout](https://docs.commercetools.com/checkout) or in custom frontend applications.
+| Scope                     | Purpose                                                                                                                |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `manage_orders`           | Read and update carts. This scope also lets the processor use Custom Objects to prevent concurrent payment operations. |
+| `manage_payments`         | Create payments and update transactions.                                                                               |
+| `view_sessions`           | Read Checkout sessions.                                                                                                |
+| `introspect_oauth_tokens` | Validate the OAuth tokens of callers.                                                                                  |
 
-## Prerequisites
-
-### 1. MONEI account
-
-[Sign up at monei.com](https://monei.com) and obtain your API Key and Account ID from [MONEI Dashboard → Settings → API Access](https://dashboard.monei.com/settings/api).
-
-### 2. commercetools API client
-
-Create an API client with the following scopes:
-
-- `manage_payments`
-- `manage_orders`
-- `view_sessions`
-- `view_api_clients`
-- `manage_checkout_payment_intents`
-- `introspect_oauth_tokens`
-
-### 3. commercetools platform URLs
-
-The connector requires these URLs (defaults to `europe-west1.gcp`):
-
-- `CTP_API_URL` — commercetools API URL
-- `CTP_AUTH_URL` — commercetools Auth URL
-- `CTP_SESSION_URL` — commercetools Session URL
-
-## Getting started
-
-### 1. Environment setup
-
-```bash
-cp processor/.env.template processor/.env
-cp enabler/.env.template enabler/.env
-```
-
-Edit the `.env` files with your MONEI and commercetools credentials.
-
-### 2. Local development
-
-```bash
-cd processor && npm install && npm run dev   # backend API at http://localhost:8080
-cd enabler && npm install && npm run dev     # enabler test page at http://localhost:3000
-```
-
-The processor needs a real commercetools project and a MONEI test account: session routes check the session against the commercetools Session API.
-
-### 3. Run tests
-
-```bash
-cd processor && npm run lint && npm test
-cd enabler && npm run lint && npm test
-```
+These are the core scopes for this version. Later features have additional scopes. The processor checks the caller's `manage_checkout_payment_intents` or `manage_project` scope on payment operations.
 
 ## Deployment configuration
 
-The deployment configuration is specified in [`connect.yaml`](./connect.yaml). Below are the key MONEI-specific variables:
+Set these values for the processor. The enabler has no deployment settings. Find the MONEI API key and account ID in **Settings → API Access** in the MONEI Dashboard. [API Access](https://dashboard.monei.com/settings/api) · [Connect manifest](./connect.yaml)
 
-| Variable | Description | Required | Secured |
-|----------|-------------|----------|---------|
-| `MONEI_API_KEY` | MONEI API key from [Dashboard](https://dashboard.monei.com/settings/api) | Yes | Yes |
-| `MONEI_ACCOUNT_ID` | MONEI merchant account ID | Yes | No |
-| `MONEI_ENVIRONMENT` | `test` or `live` | Yes | No |
-| `MONEI_PAYMENT_METHODS_ENABLED` | Comma-separated list. Default `bizum,card,applePay,googlePay`. `sepaDirectDebit` is accepted by the processor, but the enabler has no SEPA component. | No | No |
-| `MONEI_TRANSACTION_TYPE` | `SALE` (default) or `AUTH` | No | No |
-| `MERCHANT_RETURN_URL` | Where the shopper returns after a redirect (Bizum, 3DS) when neither the enabler nor the commercetools session gives a return URL | No | No |
-| `MONEI_WEBHOOK_TOLERANCE_SECONDS` | Maximum age of a webhook signature timestamp. `0` (default) disables the check, like the MONEI SDKs | No | No |
+| Key                                        | Requirement                      | Purpose                                                                                                                    |
+| ------------------------------------------ | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `CTP_PROJECT_KEY`                          | Required                         | commercetools project key.                                                                                                 |
+| `CTP_CLIENT_ID`                            | Required                         | API client ID for the processor.                                                                                           |
+| `CTP_CLIENT_SECRET`                        | Required, secured                | API client secret for the processor.                                                                                       |
+| `CTP_AUTH_URL`                             | Required, regional default       | commercetools Auth API URL.                                                                                                |
+| `CTP_API_URL`                              | Required, regional default       | commercetools Platform API URL.                                                                                            |
+| `CTP_SESSION_URL`                          | Required, regional default       | commercetools Session API URL.                                                                                             |
+| `CTP_CHECKOUT_URL`                         | Required, regional default       | commercetools Checkout API URL.                                                                                            |
+| `CTP_JWKS_URL`                             | Required, regional default       | URL of the public keys for Merchant Center token validation.                                                               |
+| `CTP_JWT_ISSUER`                           | Required, regional default       | Expected issuer of Merchant Center tokens.                                                                                 |
+| `MONEI_ACCOUNT_ID`                         | Required                         | MONEI account ID in UUID format. MONEI.js uses it in the storefront.                                                       |
+| `MONEI_API_KEY`                            | Required, secured                | MONEI API key. Use a `pk_test_`, `mk_test_`, `pk_live_` or `mk_live_` key. The prefix sets the test or live mode.          |
+| `MONEI_SIGNING_SECRET`                     | Required for `mk_` keys, secured | One or more `mksec_` secrets for callback verification.                                                                    |
+| `MONEI_METHODS`                            | Optional                         | Comma-separated list of `method:mode` pairs. The default enables the five onsite entries in the payment methods table.     |
+| `MONEI_TRANSACTION_TYPE`                   | Optional                         | `SALE` (default) or `AUTH`. Bizum always uses `SALE`.                                                                      |
+| `MERCHANT_RETURN_URL`                      | Optional                         | Absolute HTTP or HTTPS fallback URL for shopper returns. The return URL from the commercetools session takes priority.     |
+| `STORED_PAYMENT_METHODS_ENABLED`           | Optional                         | Stored-card configuration flag. Keep the default `false`. This version does not support saved cards or recurring payments. |
+| `STORED_PAYMENT_METHODS_PAYMENT_INTERFACE` | Optional                         | Payment interface value for future stored cards. The default is `monei`.                                                   |
 
-For the full list of commercetools configuration variables, see [`connect.yaml`](./connect.yaml).
+The URL defaults in the manifest use `europe-west1.gcp`. Set the URLs for your project region if it differs.
 
-## Webhook configuration
+## Signed callbacks
 
-The processor receives MONEI payment updates at `/webhooks/monei`. It sets this URL as the `callbackUrl` of every payment it creates, so no Dashboard setup is needed.
+The processor sets the callback URL on each payment. Connect provides the processor base URL through `CONNECT_SERVICE_URL`. MONEI sends the callback to `POST /webhooks/monei`. This flow works without a webhook registration in the MONEI Dashboard.
 
-MONEI signs each request with your API key. The processor verifies the `MONEI-Signature` header (HMAC-SHA256 over the raw body) with `MONEI_API_KEY` and rejects unsigned or tampered requests with `401`.
+The processor checks the `MONEI-Signature` header against the original request body. It uses the API key for a `v1` signature with a `pk_` key. It uses `MONEI_SIGNING_SECRET` for a `v2` signature with an `mk_` key. After verification, the processor reads the payment from the MONEI API and updates commercetools.
 
-## Currencies
+During rotation, set `MONEI_SIGNING_SECRET` to a comma-separated list with the new and previous secrets. Keep both while MONEI can retry callbacks signed with the previous secret.
 
-MONEI and commercetools both express amounts in the minor unit of an [ISO 4217](https://en.wikipedia.org/wiki/ISO_4217) currency (for example, €1.50 = `150`). The processor sends the commercetools cart amount to MONEI unchanged.
+## Known limits
 
-## Deployment
+- The connector does not automatically sync captures or refunds from the MONEI Dashboard. Capture and refund connector payments only through commercetools.
+- MONEI sends no callback for `EXPIRED`. An expired authorization or pending payment can keep its previous state in commercetools until the processor checks the payment again.
+- Use currencies with two decimal places. The processor sends the cart amount in minor units.
+- If the result of a payment creation request is unknown and commercetools has no transaction, the connector blocks retries for two hours. After that, a retry logs the missing transaction and continues. Check the payment in MONEI before you take payment again.
+- Look for the processor warning `Paid cart has no order`. Check the payment and the cart before you complete the order.
 
-Deploy the connector to commercetools Connect using the [Connect CLI](https://docs.commercetools.com/connect/cli):
+## Upgrading from 0.x
 
-```bash
-npm install -g @commercetools-connect/cli
-connect-cli connector create
-connect-cli connector publish
+Remove these settings from your deployment.
+
+| Removed key                                | What to use                                                                             |
+| ------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `MONEI_ENVIRONMENT`                        | Use a test or live `MONEI_API_KEY` for the mode you need.                               |
+| `MONEI_PAYMENT_METHODS_ENABLED`            | Use `MONEI_METHODS` with `method:mode` pairs.                                           |
+| `MONEI_WEBHOOK_TOLERANCE_SECONDS`          | The processor uses MONEI signature verification without a configurable timestamp limit. |
+| `STORED_PAYMENT_METHODS_INTERFACE_ACCOUNT` | The processor derives the interface account from the account ID and key mode.           |
+
+Set `MONEI_SIGNING_SECRET` if you use an `mk_` API key.
+
+## Deploy from GitHub with the Connect CLI
+
+Install the CLI and sign in to your commercetools project. Use an API client with `manage_connectors` and `manage_connectors_deployments` for the CLI. Set the shell variables for the CLI client, project and region before you run the command. [CLI authentication](https://docs.commercetools.com/dev-tooling/cli/overview#authentication) · [Connect authorization](https://docs.commercetools.com/connect/hosts-and-authorization)
+
+```sh
+npm install -g @commercetools/cli
+commercetools auth login --client-credentials \
+  --client-id "$CONNECT_CLI_CLIENT_ID" \
+  --client-secret "$CONNECT_CLI_CLIENT_SECRET" \
+  --project-key "$CTP_PROJECT_KEY" \
+  --region "$CTP_REGION"
 ```
+
+Set `RELEASE_TAG` to a tag from this repository. Set `CONNECTOR_CREATOR_EMAIL` to your contact email. Register the tag as a staged connector.
+
+```sh
+commercetools connect connectorstaged create \
+  --key monei \
+  --name "MONEI" \
+  --repository-url https://github.com/MONEI/connect-payment-integration-monei \
+  --repository-tag "$RELEASE_TAG" \
+  --creator-email "$CONNECTOR_CREATOR_EMAIL"
+```
+
+Run `commercetools connect connectorstaged preview` with `--key monei`, a `--deployment-key` and your project `--region`. Supply the processor settings with `--configuration`. Use entries of the form `processor.KEY=value`. Start with a MONEI test key. [Preview command](https://docs.commercetools.com/connect/cli#connect-connectorstaged-preview)
+
+## Tests
+
+Use the Node.js version in [`.nvmrc`](./.nvmrc). Run `npm ci` in `processor/` and `enabler/`. Run `make test`, `make lint` and `make build` from the repository root.
+
+The end-to-end suite runs a local storefront against a commercetools test project and the MONEI sandbox. Two local runs passed 21 tests each. The `v2` callback test skipped because it needs a scoped test key and its signing secret. The suite checks wallet rendering only. GitHub Actions uses the same suite. Verification of this version in GitHub Actions and with a Connect deployment is pending.
+
+Follow the setup and cleanup instructions to run `make e2e-start`, `make e2e` and `make e2e-stop`. [End-to-end tests](./e2e/README.md)
 
 ## Documentation
 
-- [MONEI API Reference](https://docs.monei.com/api)
-- [MONEI.js Overview](https://docs.monei.com/docs/monei-js/overview)
-- [commercetools Payment Integration Template](https://docs.commercetools.com/connect/templates/payment-integration)
+- [Processor](./processor/README.md)
+- [Enabler](./enabler/README.md)
+- [MONEI Payments API](https://docs.monei.com/api)
+- [MONEI.js](https://docs.monei.com/docs/monei-js/overview)
 - [commercetools Checkout](https://docs.commercetools.com/checkout)
-- [MONEI commercetools Setup Guide](https://docs.monei.com/e-commerce/commercetools/)
 
 ## Creator
 
 **MONEI Digital Payments, S.L.**
-Passeig de Gràcia, 19, 08007 Barcelona, Spain
-Banco de España reg. #6911
 
-- Website: [monei.com](https://monei.com)
-- API Docs: [docs.monei.com](https://docs.monei.com)
-- Support: [support.monei.com](https://support.monei.com)
-- LinkedIn: [MONEI Digital Payments](https://www.linkedin.com/company/monei-digital-payments/)
+- Passeig de Gràcia, 19, 08007 Barcelona, Spain
+- Banco de España registration 6911
+- [Website](https://monei.com)
+- [API documentation](https://docs.monei.com)
+- [Support](https://support.monei.com)
+- [LinkedIn](https://www.linkedin.com/company/monei-digital-payments/)
 
 ## License
 
