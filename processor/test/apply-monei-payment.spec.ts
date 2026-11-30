@@ -49,6 +49,19 @@ describe('MONEI payment apply plan', () => {
     expect(plan.error).toContain(field);
   });
 
+  // Bug: MONEI reports the captured amount after a partial capture, so an unconditional amount check
+  // turned every later sync and cart guard into a mismatch (503).
+  test('a partial capture amount after Authorization Success is not a mismatch', () => {
+    const authorized = { ...payment, transactions: [row('Authorization', 'Success')] };
+    const plan = computeMoneiPaymentActions(
+      { ...moneiPayment('SUCCEEDED', 'AUTH'), amount: centAmount - 40 },
+      authorized,
+    );
+
+    expect(plan.mismatch).toBeFalsy();
+    expect(plan.error).toBeUndefined();
+  });
+
   test('SUCCEEDED after Authorization Success does not invent a full capture', () => {
     const authorized = { ...payment, transactions: [row('Authorization', 'Success')] };
 

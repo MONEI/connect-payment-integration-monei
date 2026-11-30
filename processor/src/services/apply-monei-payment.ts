@@ -49,7 +49,11 @@ export function computeMoneiPaymentActions(moneiPayment: PaymentSnapshot, paymen
     };
   if (moneiPayment.currency !== currencyCode)
     return { actions: [], mismatch: true, error: 'MONEI currency does not match the commercetools Payment' };
-  if (moneiPayment.amount !== centAmount)
+  // After a capture MONEI reports the captured amount, so the amount is only checked before the first success.
+  const hasSuccess = payment.transactions.some(
+    (row) => (row.type === 'Authorization' || row.type === 'Charge') && row.state === 'Success',
+  );
+  if (!hasSuccess && moneiPayment.amount !== centAmount)
     return { actions: [], mismatch: true, error: 'MONEI amount does not match the commercetools Payment' };
 
   const { id, status } = moneiPayment;
