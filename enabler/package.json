@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --port 3000",
     "start": "serve public -l 8080 --cors",
-    "test": "vitest run",
+    "test": "node scripts/test.mjs",
     "test:watch": "vitest",
     "build": "tsc && vite build",
     "preview": "vite preview",
@@ -26,6 +26,7 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "24.19.2",
+    "@vitest/coverage-v8": "5.1.1",
     "eslint": "10.15.0",
     "globals": "17.14.0",
     "sass": "1.108.2",

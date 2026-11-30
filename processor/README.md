@@ -32,7 +32,7 @@ See `connect.yaml` at the repository root. MONEI-specific keys: `MONEI_API_KEY` 
 
 ```bash
 npm install
-npm test          # jest, no network
+npm test          # Vitest, no network
 npm run lint
 npm run build && npm start
 ```
