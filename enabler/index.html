@@ -23,12 +23,11 @@
       var __VITE_CTP_CLIENT_SECRET__ =
         !"%VITE_CTP_CLIENT_SECRET%".startsWith("%") &&
         "%VITE_CTP_CLIENT_SECRET%";
-      var __VITE_CTP_PROJECT_KEY__ =
+      var projectKey =
         !"%VITE_CTP_PROJECT_KEY%".startsWith("%") && "%VITE_CTP_PROJECT_KEY%";
       var __VITE_PROCESSOR_URL__ =
         !"%VITE_PROCESSOR_URL%".startsWith("%") && "%VITE_PROCESSOR_URL%";
     </script>
-    <script src="dev-utils/session.js"></script>
     <script src="dev-utils/checkout.js"></script>
   </head>
   <body>
@@ -139,6 +138,7 @@
 
     <script type="module">
       import { Enabler } from "/src/main.ts";
+      import { getSessionId } from "/dev-utils/session.js";
 
       async function fetchDevJwt() {
         const response = await fetch("http://localhost:9002/jwt/token", {
@@ -147,7 +147,7 @@
           body: JSON.stringify({
             iss: "https://issuer.com",
             sub: "test-sub",
-            "https://issuer.com/claims/project_key": `${__VITE_CTP_PROJECT_KEY__}`,
+            "https://issuer.com/claims/project_key": projectKey,
           }),
         });
         return (await response.json()).token;
@@ -244,6 +244,36 @@
         } else {
           await component.mount("#container--external");
         }
+      }
+
+      async function mountSeededCard(sessionId, processorUrl) {
+        const enabler = new Enabler({
+          processorUrl,
+          sessionId,
+          currencyCode: "EUR",
+          countryCode: "ES",
+        });
+        const builder = await enabler.createComponentBuilder("card");
+        methodsStore.set("component-card", {
+          category: "component",
+          type: "card",
+          builder,
+          component: await builder.build({ showPayButton: false }),
+        });
+        createRadioForMethod("component-card", "component — card");
+        document.getElementById("pm-radio-component-card").checked = true;
+        await onMethodSelected("component-card");
+      }
+
+      const seededCheckout = new URLSearchParams(window.location.search);
+      if (seededCheckout.has("sessionId") && seededCheckout.has("processorUrl")) {
+        showSpinner();
+        mountSeededCard(seededCheckout.get("sessionId"), seededCheckout.get("processorUrl"))
+          .catch(() => {
+            containerExternal.textContent = "Could not load the card component.";
+            containerExternal.setAttribute("role", "alert");
+          })
+          .finally(hideSpinner);
       }
 
       async function loadMethods({ includeDropins }) {

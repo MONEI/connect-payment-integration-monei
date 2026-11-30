@@ -1,0 +1,14 @@
+**
+!processor/
+!processor/package*.json
+!processor/tsconfig.json
+!processor/src/
+!processor/src/**
+!enabler/
+!enabler/package*.json
+!enabler/index.html
+!enabler/vite.config.ts
+!enabler/dev-utils/
+!enabler/dev-utils/**
+!enabler/src/
+!enabler/src/**
