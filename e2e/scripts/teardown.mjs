@@ -23,7 +23,8 @@ await run(async () => {
     );
 
   const customer = await get(`/customers/key=${prefix}`);
-  const anonymous = `anonymousId=${JSON.stringify(`${prefix}-auth`)}`;
+  const guestProfiles = ['auth', 'hosted'];
+  const anonymous = guestProfiles.map((profile) => `anonymousId=${JSON.stringify(`${prefix}-${profile}`)}`).join(' or ');
   async function findFixtures(type, customerPredicate) {
     const where = customer ? `${anonymous} or ${customerPredicate}` : anonymous;
     const resources = [];
@@ -83,7 +84,7 @@ await run(async () => {
   // Close open sandbox payments before deleting their CT references and customers.
   for (const payment of payments) {
     if (!payment.interfaceId || payment.paymentMethodInfo?.paymentInterface !== 'monei') continue;
-    const profile = payment.anonymousId === `${prefix}-auth` ? 'auth' : 'sale';
+    const profile = guestProfiles.find((name) => payment.anonymousId === `${prefix}-${name}`) ?? 'sale';
     const path = `/payments/${encodeURIComponent(payment.interfaceId)}`;
     const remote = await ifPresent(() => monei('Read MONEI test payment', path, 'GET', undefined, profile));
     if (!remote || !['AUTHORIZED', 'PENDING', 'PENDING_PROCESSING'].includes(remote.status)) continue;

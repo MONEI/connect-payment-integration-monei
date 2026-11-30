@@ -8,6 +8,7 @@ export const profiles = {
     methods: ['card', 'bizum', 'paypal', 'applePay', 'googlePay'],
   },
   auth: { processorUrl: 'http://127.0.0.1:18381', methods: ['card', 'paypal'] },
+  hosted: { processorUrl: 'http://127.0.0.1:18382', methods: ['card', 'mbway', 'multibanco'] },
 };
 
 const credentials = [

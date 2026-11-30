@@ -53,6 +53,18 @@ services:
       STORED_PAYMENT_METHODS_ENABLED: 'false'
     ports: ['127.0.0.1:18381:8080']
 
+  processor-hosted:
+    <<: *processor
+    profiles: [hosted]
+    environment:
+      <<: *processor-environment
+      MONEI_API_KEY: ${MONEI_TEST_PK_KEY:-}
+      CONNECT_SERVICE_URL: ${E2E_TUNNEL_URL:-}/hosted
+      MONEI_TRANSACTION_TYPE: SALE
+      MONEI_METHODS: card:hosted,mbway:hosted,multibanco:hosted
+      STORED_PAYMENT_METHODS_ENABLED: 'false'
+    ports: ['127.0.0.1:18382:8080']
+
   enabler:
     build:
       context: ..

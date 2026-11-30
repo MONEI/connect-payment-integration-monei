@@ -7,6 +7,7 @@ import { CardBuilder } from "../components/payment-methods/card/card";
 import { BizumBuilder } from "../components/payment-methods/bizum/bizum";
 import { PayPalBuilder } from "../components/payment-methods/paypal/paypal";
 import { ApplePayBuilder, GooglePayBuilder } from "../components/payment-methods/wallet/wallet";
+import { HostedPaymentBuilder } from "../components/hosted";
 import { DropinEmbeddedBuilder } from "../dropin/dropin-embedded";
 import {
   DropinType,
@@ -20,7 +21,7 @@ import {
 } from "./payment-enabler";
 
 export type BaseOptions = {
-  monei: MoneiSdk;
+  monei?: MoneiSdk;
   processor: ProcessorClient;
   config: ProcessorConfig;
   locale?: string;
@@ -60,10 +61,9 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
     deps: { loadMonei?: typeof loadMonei; processor?: ProcessorClient },
   ): Promise<{ baseOptions: BaseOptions }> {
     const processor = deps.processor ?? new ProcessorClient(options.processorUrl, options.sessionId);
-    const [config, monei] = await Promise.all([processor.getConfig(), (deps.loadMonei ?? loadMonei)()]);
+    const config = await processor.getConfig();
 
     const baseOptions: BaseOptions = {
-      monei,
       processor,
       config,
       locale: options.locale,
@@ -73,6 +73,9 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
     };
 
     await MoneiPaymentEnabler.handleRedirectReturn(baseOptions);
+    if (config.methods.some(({ mode }) => mode === "onsite")) {
+      baseOptions.monei = await (deps.loadMonei ?? loadMonei)();
+    }
     return { baseOptions };
   }
 
@@ -97,7 +100,12 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
 
   async createComponentBuilder(type: string): Promise<PaymentComponentBuilder | never> {
     const { baseOptions } = await this.setupData;
-    const Builder = (SUPPORTED_COMPONENTS as Record<string, new (o: BaseOptions) => PaymentComponentBuilder>)[type];
+    const hosted = baseOptions.config.methods.find(({ method, mode }) => method === type && mode === "hosted");
+    if (hosted) return new HostedPaymentBuilder(hosted.method, baseOptions);
+
+    const Builder = Object.prototype.hasOwnProperty.call(SUPPORTED_COMPONENTS, type)
+      ? SUPPORTED_COMPONENTS[type as keyof typeof SUPPORTED_COMPONENTS]
+      : undefined;
     if (!Builder) {
       throw new Error(
         `Component type not supported: ${type}. Supported types: ${Object.keys(SUPPORTED_COMPONENTS).join(", ")}`,

@@ -18,7 +18,9 @@ export default defineConfig({
   },
   projects: Object.entries(profiles).map(([name, { processorUrl }]) => ({
     name,
-    grepInvert: name === 'sale' ? /@auth\b/ : /@sale\b/,
+    ...(name === 'hosted'
+      ? { grep: /@hosted\b/ }
+      : { grepInvert: name === 'sale' ? /@(?:auth|hosted)\b/ : /@(?:sale|hosted)\b/ }),
     metadata: { processorUrl },
     use: { ...devices['Desktop Chrome'] },
   })),

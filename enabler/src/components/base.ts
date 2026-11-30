@@ -8,7 +8,7 @@ import styles from "../style/style.module.scss";
 const SYNC_INTERVAL_MS = 5_000;
 const FINAL_SYNC_TIMEOUT_MS = 15_000;
 
-type TokenizedPayment = CreatePaymentRequest & { paymentToken: string; cardholderName?: string };
+type PreparedPayment = CreatePaymentRequest & { paymentToken?: string; cardholderName?: string };
 
 function errorMessage(error: unknown): string {
   return error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
@@ -64,7 +64,7 @@ export abstract class BaseComponent implements PaymentComponent {
     return {};
   }
 
-  protected async runPayment(tokenize: () => Promise<TokenizedPayment | undefined>): Promise<void> {
+  protected async runPayment(prepare: () => Promise<PreparedPayment | undefined>): Promise<void> {
     const wrapper = this.wrapper;
     if (!wrapper || this.base.activePayment) return;
     this.base.activePayment = wrapper;
@@ -73,7 +73,7 @@ export abstract class BaseComponent implements PaymentComponent {
     this.showError("");
     let paymentReference: string | undefined;
     try {
-      const payment = await tokenize();
+      const payment = await prepare();
       if (!payment || this.wrapper !== wrapper) return;
       const { paymentToken, cardholderName, ...request } = payment;
       let response: CreatePaymentResponse;
@@ -91,8 +91,16 @@ export abstract class BaseComponent implements PaymentComponent {
       paymentReference = response.paymentReference;
       if (this.wrapper !== wrapper) return;
 
+      if (paymentToken === undefined) {
+        if (!response.redirectUrl) throw new Error("The payment page is unavailable. Try again.");
+        window.location.assign(response.redirectUrl);
+        return;
+      }
+
+      const { monei } = this.base;
+      if (!monei) throw new Error("MONEI.js is unavailable. Try again.");
       try {
-        await this.base.monei.confirmPayment({
+        await monei.confirmPayment({
           paymentId: response.moneiPaymentId,
           paymentToken,
           ...(request.method === "card" && cardholderName && { paymentMethod: { card: { cardholderName } } }),

@@ -2,13 +2,14 @@ import type { DropinComponent, DropinOptions, PaymentDropinBuilder } from "../pa
 import type { BaseOptions } from "../payment-enabler/payment-enabler-monei";
 import { Card } from "../components/payment-methods/card/card";
 import { MoneiButton } from "../components/button";
+import { HostedPayment } from "../components/hosted";
 import styles from "../style/style.module.scss";
 
 export class DropinEmbeddedBuilder implements PaymentDropinBuilder {
   public readonly dropinHasSubmit: boolean;
 
   constructor(private readonly baseOptions: BaseOptions) {
-    this.dropinHasSubmit = baseOptions.config.methods.some(({ method, mode }) => method === "card" && mode === "onsite");
+    this.dropinHasSubmit = baseOptions.config.methods.some(({ method }) => method === "card");
   }
 
   build(config: DropinOptions): DropinComponent {
@@ -19,8 +20,8 @@ export class DropinEmbeddedBuilder implements PaymentDropinBuilder {
 }
 
 export class MoneiDropin implements DropinComponent {
-  private readonly card: Card;
-  private readonly components: (Card | MoneiButton)[];
+  private readonly card: Card | HostedPayment;
+  private readonly components: (Card | MoneiButton | HostedPayment)[];
   private wrapper?: HTMLElement;
 
   constructor(baseOptions: BaseOptions, options: DropinOptions) {
@@ -31,8 +32,11 @@ export class MoneiDropin implements DropinComponent {
         return {};
       },
     };
-    this.card = new Card(baseOptions, componentOptions);
-    const wallet = baseOptions.config.methods.find(({ method, mode }) =>
+    const { methods } = baseOptions.config;
+    this.card = methods.some(({ method, mode }) => method === "card" && mode === "hosted")
+      ? new HostedPayment("card", baseOptions, componentOptions)
+      : new Card(baseOptions, componentOptions);
+    const wallet = methods.find(({ method, mode }) =>
       (method === "applePay" || method === "googlePay") && mode === "onsite",
     );
     this.components = [
@@ -43,6 +47,11 @@ export class MoneiDropin implements DropinComponent {
     // One PaymentRequest lets monei.js choose the wallet for this browser.
     if (wallet) {
       this.components.push(new MoneiButton(wallet.method === "applePay" ? "applePay" : "googlePay", baseOptions, componentOptions));
+    }
+    for (const { method, mode } of methods) {
+      if (mode === "hosted" && method !== "card") {
+        this.components.push(new HostedPayment(method, baseOptions, { ...componentOptions, showPayButton: true }));
+      }
     }
   }
 

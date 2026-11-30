@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test as base } from '@playwright/test';
-import { commercetools, readGenerated } from '../scripts/api.mjs';
+import { commercetools, profiles, readGenerated } from '../scripts/api.mjs';
 import { createCheckout } from '../scripts/fixtures.mjs';
 
-export type Profile = 'sale' | 'auth';
+export type Profile = keyof typeof profiles;
 export type PaymentRef = { paymentReference: string; moneiPaymentId: string };
 export type Checkout = {
   cartId: string;

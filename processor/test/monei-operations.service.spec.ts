@@ -14,6 +14,8 @@ const baseConfig = {
     ['card', 'onsite'],
     ['paypal', 'onsite'],
     ['applePay', 'onsite'],
+    ['mbway', 'hosted'],
+    ['multibanco', 'hosted'],
   ]),
   connectServiceUrl: 'https://processor.example.com',
   merchantReturnUrl: 'https://shop.example.com/return',
@@ -104,9 +106,16 @@ describe('Existing MONEI operations', () => {
       });
     });
 
-    test('supported components follow MONEI_METHODS', async () => {
+    test('component discovery includes the configured hosted-only methods', async () => {
       const components = await service.getSupportedPaymentComponents();
-      expect(components.components.map((c) => c.type)).toEqual(['bizum', 'card', 'paypal', 'applePay']);
+      expect(components.components.map((c) => c.type)).toEqual([
+        'bizum',
+        'card',
+        'paypal',
+        'applePay',
+        'mbway',
+        'multibanco',
+      ]);
       expect(components.dropins).toEqual([{ type: 'embedded' }]);
     });
   });

@@ -227,7 +227,7 @@
 
         const builder = method.builder;
         const component = method.component;
-        if (builder.componentHasSubmit) {
+        if (builder.componentHasSubmit && !method.hosted) {
           await component.mount("#container--external");
           const customButton = document.createElement("button");
           customButton.textContent = "Pay with " + methodId;
@@ -261,13 +261,28 @@
             result.hidden = false;
           },
         });
+        const { baseOptions } = await enabler.setupData;
+        const hosted = baseOptions.config.methods.some(
+          ({ method, mode }) => method === type && mode === "hosted"
+        );
         const builder = await enabler.createComponentBuilder(type);
         const methodId = `component-${type}`;
         methodsStore.set(methodId, {
           category: "component",
           type,
           builder,
-          component: await builder.build({ showPayButton: !builder.componentHasSubmit }),
+          hosted,
+          component: await builder.build({
+            showPayButton: hosted || !builder.componentHasSubmit,
+            ...(hosted && {
+              onPayButtonClick: async () => {
+                if (!document.getElementById("termsCheckbox").checked) {
+                  throw new Error("Agree to the terms before paying.");
+                }
+                return {};
+              },
+            }),
+          }),
         });
         createRadioForMethod(methodId, `component — ${type}`);
         document.getElementById(`pm-radio-${methodId}`).checked = true;
@@ -275,13 +290,24 @@
       }
 
       const seededCheckout = new URLSearchParams(window.location.search);
+      const seededCartId = seededCheckout.get("cartId");
+      const checkoutKey = seededCartId && `monei-checkout:${seededCartId}`;
+      let checkout;
       if (seededCheckout.has("sessionId") && seededCheckout.has("processorUrl")) {
-        showSpinner();
-        mountSeededComponent(
+        checkout = [
           seededCheckout.get("sessionId"),
           seededCheckout.get("processorUrl"),
           seededCheckout.get("method") ?? "card",
-        )
+        ];
+        if (checkoutKey) sessionStorage.setItem(checkoutKey, JSON.stringify(checkout));
+      } else if (checkoutKey) {
+        const savedCheckout = sessionStorage.getItem(checkoutKey);
+        if (savedCheckout) checkout = JSON.parse(savedCheckout);
+      }
+
+      if (checkout) {
+        showSpinner();
+        mountSeededComponent(...checkout)
           .catch(() => {
             containerExternal.textContent = "Could not load the payment component.";
             containerExternal.setAttribute("role", "alert");

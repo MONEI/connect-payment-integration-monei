@@ -2,7 +2,8 @@
 import { describe, expect, test, vi } from "vitest";
 import { CardBuilder } from "../src/components/payment-methods/card/card";
 import { DropinEmbeddedBuilder } from "../src/dropin/dropin-embedded";
-import type { BaseOptions } from "../src/payment-enabler/payment-enabler-monei";
+import { MoneiPaymentEnabler, type BaseOptions } from "../src/payment-enabler/payment-enabler-monei";
+import { ProcessorClient } from "../src/monei/processor-client";
 
 const config: BaseOptions["config"] = {
   accountId: "account",
@@ -13,6 +14,39 @@ const config: BaseOptions["config"] = {
 };
 
 describe("component lifecycle", () => {
+  test.each(["mbway", "multibanco"] as const)(
+    "%s can start hosted checkout without a MONEI.js token component",
+    async (method) => {
+      document.body.innerHTML = '<div id="target"></div>';
+      const redirectUrl = "https://secure.monei.com/payments/test";
+      const fetchFn = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ ...config, methods: [{ method, mode: "hosted", transactionType: "SALE" }] }))
+        .mockResolvedValueOnce(Response.json({ paymentReference: "payment-1", moneiPaymentId: "monei-1", redirectUrl }));
+      const processor = new ProcessorClient("https://processor.example.com", "ct-session", fetchFn);
+      const loadMonei = vi.fn(async () => { throw new Error("Hosted checkout must run without MONEI.js"); });
+      const navigate = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+      try {
+        const enabler = new MoneiPaymentEnabler(
+          { processorUrl: "https://processor.example.com", sessionId: "ct-session" },
+          { processor, loadMonei },
+        );
+        const builder = await enabler.createComponentBuilder(method);
+        const component = builder.build({ showPayButton: true });
+        await component.mount("#target");
+        document.querySelector<HTMLButtonElement>("[data-monei-pay]")!.click();
+
+        await vi.waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith(redirectUrl));
+        expect(fetchFn).toHaveBeenLastCalledWith("https://processor.example.com/payments", expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ method }),
+        }));
+        expect(loadMonei).not.toHaveBeenCalled();
+      } finally {
+        navigate.mockRestore();
+      }
+    },
+  );
+
   // Bug: a second mount() overwrote the first MONEI component, so destroy() never released it.
   test("a second mount releases the first, and destroy releases the last", async () => {
     document.body.innerHTML = '<div id="target"></div>';

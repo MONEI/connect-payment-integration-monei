@@ -25,8 +25,9 @@ export class Card extends BaseComponent {
   }
 
   async mount(target: string | HTMLElement): Promise<void> {
+    const { monei } = this.base;
     const accountOptions = this.accountOptions();
-    if (!accountOptions) return;
+    if (!monei || !accountOptions) return;
 
     this.complete = false;
     this.lastError = undefined;
@@ -40,7 +41,7 @@ export class Card extends BaseComponent {
     );
     if (this.wrapper !== wrapper) return;
 
-    this.component = this.base.monei.CardInput({
+    this.component = monei.CardInput({
       ...accountOptions,
       onChange: (event) => {
         if (this.wrapper !== wrapper) return;

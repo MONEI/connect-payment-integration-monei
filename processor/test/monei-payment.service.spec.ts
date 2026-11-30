@@ -692,4 +692,36 @@ describe('Task 8 payment routes', () => {
     expect(result.json()).toHaveProperty('expireAt', expireAt);
     expect(expireAt).toEqual(expect.any(Number));
   });
+
+  test('hosted card create omits the onsite fields and returns the MONEI redirect', async () => {
+    config.moneiMethods.set('card', 'hosted');
+    vi.spyOn(context, 'getMerchantReturnUrlFromContext').mockReturnValue('https://shop.example.com/return?cart=1');
+    const redirectUrl = 'https://secure.monei.com/payments/hosted-fixture';
+    const returnUrl = `https://shop.example.com/return?cart=1&ctPaymentReference=${newPaymentId}`;
+    createMonei.mockImplementationOnce(async () => ({
+      ...snapshot(payments.get(newPaymentId)!, 'PENDING'),
+      nextAction: { type: 'CONFIRM', redirectUrl },
+    }));
+
+    const result = await create();
+    const [[request]] = createMonei.mock.calls;
+
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toEqual({ paymentReference: newPaymentId, moneiPaymentId: newMoneiId, redirectUrl });
+    expect(request).not.toHaveProperty('sessionId');
+    expect(request).not.toHaveProperty('expireAt');
+    expect(request).toMatchObject({ completeUrl: returnUrl, failUrl: returnUrl, cancelUrl: returnUrl });
+  });
+
+  test('hosted checkout refuses to create a payment when the shopper cannot return', async () => {
+    config.moneiMethods.set('card', 'hosted');
+    config.merchantReturnUrl = undefined;
+
+    const result = await create();
+
+    expect(result.statusCode).toBe(400);
+    expect(result.json()).toMatchObject({ code: 'refused' });
+    expect(createCtPayment()).not.toHaveBeenCalled();
+    expect(createMonei).not.toHaveBeenCalled();
+  });
 });

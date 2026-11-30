@@ -54,12 +54,12 @@ type PaymentStatus =
   | 'CANCELED'
   | 'PARTIALLY_REFUNDED'
   | 'REFUNDED';
-type Method = 'card' | 'bizum' | 'paypal';
+type Method = 'card' | 'bizum' | 'paypal' | 'mbway' | 'multibanco';
 
 export async function expectMoneiPayment(
   { profile }: Checkout,
   { paymentReference, moneiPaymentId }: PaymentRef,
-  method: Method,
+  method: Method | undefined,
   status: PaymentStatus,
   { amount = 100, refundedAmount = 0 } = {},
 ) {

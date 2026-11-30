@@ -55,13 +55,6 @@ import { CreatePaymentRequest, MoneiPayment, MoneiPaymentServiceOptions } from '
 
 export const MONEI_PAYMENT_INTERFACE = 'monei';
 
-const BUILT_IN_COMPONENTS = new Set<string>([
-  PaymentMethodType.CARD,
-  PaymentMethodType.BIZUM,
-  PaymentMethodType.PAYPAL,
-  PaymentMethodType.APPLE_PAY,
-  PaymentMethodType.GOOGLE_PAY,
-]);
 const REFERENCE_METHODS = new Set<string>([PaymentMethodType.MBWAY, PaymentMethodType.MULTIBANCO]);
 const SALE_ONLY_METHODS = new Set<string>([PaymentMethodType.BIZUM, ...REFERENCE_METHODS]);
 const UNKNOWN_CREATE_WINDOW_MS = 2 * 60 * 60 * 1000;
@@ -271,7 +264,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
     const enabled = getEnabledPaymentMethods();
     return {
       dropins: [{ type: 'embedded' }],
-      components: enabled.filter((method) => BUILT_IN_COMPONENTS.has(method)).map((type) => ({ type })),
+      components: enabled.map((type) => ({ type })),
       express: [],
     };
   }
@@ -401,6 +394,11 @@ export class MoneiPaymentService extends AbstractPaymentService {
     const config = getConfig();
     const mode = config.moneiMethods.get(data.method);
     if (!mode) throw new PaymentCreateError(400, 'refused', 'This payment method is unavailable.');
+    const merchantReturnUrl = getMerchantReturnUrlFromContext() ?? config.merchantReturnUrl;
+    if (mode === 'hosted' && !merchantReturnUrl) {
+      log.error('A return URL is required for hosted payments');
+      throw new PaymentCreateError(400, 'refused', 'This payment method is unavailable.');
+    }
 
     const cartId = getCartIdFromContext();
     const lease = await acquireLease(`cart-${cartId}`);
@@ -430,7 +428,14 @@ export class MoneiPaymentService extends AbstractPaymentService {
       });
 
       const transactionType = SALE_ONLY_METHODS.has(data.method) ? 'SALE' : config.moneiTransactionType;
-      const moneiRequest = this.buildMoneiRequest({ ctCart, ctPayment, method: data.method, mode, transactionType });
+      const moneiRequest = this.buildMoneiRequest({
+        ctCart,
+        ctPayment,
+        method: data.method,
+        mode,
+        transactionType,
+        merchantReturnUrl,
+      });
       const type = transactionType === 'AUTH' ? 'Authorization' : 'Charge';
       const refusal = new PaymentCreateError(400, 'refused', 'The payment was refused. Try another payment method.');
       const recordCreateFailure = () =>
@@ -494,7 +499,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
         paymentReference: ctPayment.id,
         moneiPaymentId,
         ...(moneiRequest.expireAt !== undefined && { expireAt: moneiRequest.expireAt }),
-        ...(mode === 'hosted' && redirectUrl && moneiPayment.nextAction?.type !== 'COMPLETE' && { redirectUrl }),
+        ...(mode === 'hosted' && redirectUrl && { redirectUrl }),
       };
     } finally {
       try {
@@ -669,15 +674,15 @@ export class MoneiPaymentService extends AbstractPaymentService {
     method: PaymentRequestSchemaDTO['method'];
     mode: 'onsite' | 'hosted';
     transactionType: 'SALE' | 'AUTH';
+    merchantReturnUrl?: string;
   }): MoneiCreatePaymentRequest {
-    const { ctCart, ctPayment, method, mode, transactionType } = args;
+    const { ctCart, ctPayment, method, mode, transactionType, merchantReturnUrl } = args;
     const cfg = getConfig();
     const billing = ctCart.billingAddress;
     const shipping = ctCart.shippingAddress;
     const name = [billing?.firstName, billing?.lastName].filter(Boolean).join(' ') || undefined;
     const processorUrl = cfg.connectServiceUrl || getProcessorUrlFromContext();
     const callbackUrl = processorUrl ? `${processorUrl.replace(/\/$/, '')}/webhooks/monei` : undefined;
-    const merchantReturnUrl = getMerchantReturnUrlFromContext() ?? cfg.merchantReturnUrl;
     const returnUrl = merchantReturnUrl ? new URL(merchantReturnUrl) : undefined;
     returnUrl?.searchParams.set('ctPaymentReference', ctPayment.id);
 
