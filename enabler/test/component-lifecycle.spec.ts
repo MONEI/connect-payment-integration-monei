@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, test, vi } from "vitest";
 import { CardBuilder } from "../src/components/payment-methods/card/card";
+import { DropinEmbeddedBuilder } from "../src/dropin/dropin-embedded";
 import type { BaseOptions } from "../src/payment-enabler/payment-enabler-monei";
 
 describe("component lifecycle", () => {
@@ -27,5 +28,26 @@ describe("component lifecycle", () => {
 
     expect(created[1].destroy).toHaveBeenCalledTimes(1);
     expect(document.querySelectorAll("#monei-card-input")).toHaveLength(0);
+  });
+
+  // Bug: a second drop-in mount left the first drop-in wrapper and its card component alive.
+  test("a second drop-in mount leaves one drop-in and releases the first card", async () => {
+    document.body.innerHTML = '<div id="target"></div>';
+    const cards: { destroy: ReturnType<typeof vi.fn> }[] = [];
+    const monei = {
+      CardInput: vi.fn(() => {
+        const component = { render: vi.fn(), destroy: vi.fn(), submit: vi.fn() };
+        cards.push(component);
+        return component;
+      }),
+    };
+    const dropin = new DropinEmbeddedBuilder({ monei, countryCode: "FR" } as unknown as BaseOptions).build({});
+
+    await dropin.mount("#target");
+    await dropin.mount("#target");
+
+    expect(document.querySelectorAll("#monei-dropin")).toHaveLength(1);
+    expect(cards[0].destroy).toHaveBeenCalledTimes(1);
+    expect(cards[1].destroy).not.toHaveBeenCalled();
   });
 });

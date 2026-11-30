@@ -35,6 +35,8 @@ export class MoneiDropin implements DropinComponent {
   async mount(selector: string): Promise<void> {
     const container = document.querySelector<HTMLElement>(selector);
     if (!container) throw new Error(`Mount target not found: ${selector}`);
+    // A second mount releases the first, so its wrapper and MONEI components never leak.
+    await this.destroy();
     const wrapper = document.createElement("div");
     this.wrapper = wrapper;
     const bizumAvailable = await this.bizum.isAvailable();
