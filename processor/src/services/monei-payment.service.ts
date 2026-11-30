@@ -137,6 +137,11 @@ function isPaidInFull(error: unknown): boolean {
   return error instanceof ErrorInvalidOperation && error.message === 'The cart has already been paid in full';
 }
 
+/** PAID_OUT is a later state of a successful capture, so it settles a capture like SUCCEEDED. */
+function isCaptured(status: string): boolean {
+  return status === 'SUCCEEDED' || status === 'PAID_OUT';
+}
+
 function isApproved(status: PaymentStatus): boolean {
   return status === 'SUCCEEDED' || status === 'AUTHORIZED' || status === 'PAID_OUT';
 }
@@ -297,7 +302,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
     if (payment.transactions.some(({ type, state }) => type === 'Charge' && state === 'Success')) {
       return operationResult(id, false, 'This payment has already been captured.');
     }
-    if (status === 'SUCCEEDED' && !payment.transactions.some(({ type }) => type === 'Charge')) {
+    if (isCaptured(status) && !payment.transactions.some(({ type }) => type === 'Charge')) {
       const row = {
         type: 'Charge',
         state: 'Success',
@@ -800,7 +805,9 @@ export class MoneiPaymentService extends AbstractPaymentService {
     captured?: MoneiPayment,
   ): Promise<{ payment: Payment; completed?: AmountSchemaDTO }> {
     const completed =
-      captured?.status === 'SUCCEEDED' ? { centAmount: captured.amount, currencyCode: captured.currency } : undefined;
+      captured && isCaptured(captured.status)
+        ? { centAmount: captured.amount, currencyCode: captured.currency }
+        : undefined;
     if (
       !completed ||
       (completed.centAmount === row.amount.centAmount && completed.currencyCode === row.amount.currencyCode)
@@ -844,7 +851,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
   ): Promise<{ payment: Payment; completed?: AmountSchemaDTO }> {
     const { payment, moneiPayment } = operation;
     const { id, status } = moneiPayment;
-    if (status !== 'SUCCEEDED' && status !== 'AUTHORIZED') return { payment };
+    if (!isCaptured(status) && status !== 'AUTHORIZED') return { payment };
     const row = payment.transactions.find(
       ({ type, state, interactionId }) =>
         type === 'Charge' && state === 'Initial' && interactionId?.startsWith(`${id}:capture:`),

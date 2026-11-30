@@ -400,6 +400,20 @@ describe('Task 11 payment operations', () => {
     expect(rows('Charge')).toEqual([transaction('Charge', 'Success', 60, captureId)]);
   });
 
+  // Bug: a lost capture write was never repaired once MONEI moved the payment from SUCCEEDED to PAID_OUT.
+  test('recovers a lost capture write after MONEI has advanced the payment to PAID_OUT', async () => {
+    payment.transactions.push(transaction('Charge', 'Initial', 60, captureId));
+    snapshot = { ...snapshot, status: 'PAID_OUT', amount: 60 };
+
+    await expect(capture(40)).resolves.toMatchObject({
+      ...rejected,
+      message: 'A previous capture of 60 completed.',
+    });
+
+    expect(captureMonei).not.toHaveBeenCalled();
+    expect(rows('Charge')).toEqual([transaction('Charge', 'Success', 60, captureId)]);
+  });
+
   test('recovers a capture at the MONEI amount when the provisional row overstates it', async () => {
     payment.transactions.push(transaction('Charge', 'Initial', 80, captureId));
     snapshot = { ...snapshot, status: 'SUCCEEDED', amount: 60 };
