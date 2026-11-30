@@ -58,6 +58,7 @@ export const MONEI_PAYMENT_INTERFACE = 'monei';
 const BUILT_IN_COMPONENTS = new Set<string>([
   PaymentMethodType.CARD,
   PaymentMethodType.BIZUM,
+  PaymentMethodType.PAYPAL,
   PaymentMethodType.APPLE_PAY,
   PaymentMethodType.GOOGLE_PAY,
 ]);

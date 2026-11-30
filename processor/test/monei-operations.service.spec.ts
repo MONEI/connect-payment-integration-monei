@@ -12,6 +12,7 @@ const baseConfig = {
   moneiMethods: new Map([
     ['bizum', 'onsite'],
     ['card', 'onsite'],
+    ['paypal', 'onsite'],
     ['applePay', 'onsite'],
   ]),
   connectServiceUrl: 'https://processor.example.com',
@@ -105,7 +106,7 @@ describe('Existing MONEI operations', () => {
 
     test('supported components follow MONEI_METHODS', async () => {
       const components = await service.getSupportedPaymentComponents();
-      expect(components.components.map((c) => c.type)).toEqual(['bizum', 'card', 'applePay']);
+      expect(components.components.map((c) => c.type)).toEqual(['bizum', 'card', 'paypal', 'applePay']);
       expect(components.dropins).toEqual([{ type: 'embedded' }]);
     });
   });
