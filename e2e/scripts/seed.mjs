@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createSession } from '../../enabler/dev-utils/session.js';
+import { createCheckout } from './fixtures.mjs';
 import {
   commercetools,
   monei,
@@ -16,7 +16,6 @@ await run(async () => {
   const ct = await commercetools();
   const project = await ct.platform('Read commercetools project', '');
   const locale = project.languages[0];
-  const storefrontUrl = 'http://127.0.0.1:18300';
   writeGenerated('seed-started', '');
 
   const productType = await ct.platform('Create test product type', '/product-types', 'POST', {
@@ -54,27 +53,10 @@ await run(async () => {
     defaultBillingAddress: 0,
   });
 
-  const fixtures = {};
-  for (const [profile, { processorUrl, methods }] of Object.entries(profiles)) {
-    const cart = await ct.platform('Create test cart', '/carts', 'POST', {
-      key: `${prefix}-${profile}`,
-      currency: 'EUR',
-      taxMode: 'Disabled',
-      customerEmail: address.email,
-      ...(profile === 'sale'
-        ? { customerId: customer.id }
-        : { anonymousId: `${prefix}-${profile}` }),
-      shippingAddress: address,
-      billingAddress: address,
-      lineItems: [{ productId: product.id, variantId: 1, quantity: 1 }],
-    });
-    const sessionId = await createSession(ct.session, {
-      cartId: cart.id,
-      processorUrl,
-      allowedPaymentMethods: methods,
-      merchantReturnUrl: storefrontUrl,
-    });
-    fixtures[profile] = { cartId: cart.id, sessionId };
+  const setup = { productId: product.id, customerId: customer.id, address };
+  const fixtures = { setup };
+  for (const profile of Object.keys(profiles)) {
+    fixtures[profile] = await createCheckout(ct, setup, profile);
   }
 
   const moneiCustomer = await monei('Create MONEI test customer', '/customers', 'POST', {

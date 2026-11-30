@@ -1,38 +1,41 @@
-# MONEI payment connector — processor
+# MONEI payment connector processor
 
-Fastify service built on [commercetools' payment-integration template](https://github.com/commercetools/connect-payment-integration-template) and `@commercetools/connect-payments-sdk`. It is the server half of the connector: it creates commercetools Payments from the Checkout session, drives the MONEI Payments API, and keeps the Payment's transactions in sync with MONEI through signed webhooks.
+The processor is a Fastify service. It creates payments for a commercetools session cart. It uses the MONEI API to check the payment status and perform operations.
 
 ## Routes
 
-| Route | Auth | Purpose |
-|---|---|---|
-| `POST /payments` | Checkout session (`X-Session-Id`) | Create the commercetools Payment from the session's cart and the MONEI payment. Returns `paymentReference`, `moneiPaymentId`, `status` and, for redirect methods, `redirectUrl`. |
-| `GET /payments/:id` | Checkout session | Re-read MONEI and sync the Payment (polling fallback for the return page). Only payments on the session's cart. |
-| `POST /webhooks/monei` | `MONEI-Signature` (HMAC-SHA256 over the raw body) | MONEI callback. Applies the final status to the Payment. Idempotent. |
-| `GET /operations/config` | Checkout session | Account id, environment, stored-methods flag for the enabler. |
-| `GET /operations/status` | JWT | Health: commercetools scopes + MONEI credentials. |
-| `GET /operations/payment-components` | JWT | Components the enabler may render (`MONEI_PAYMENT_METHODS_ENABLED`). |
-| `POST /operations/payment-intents/:id` | OAuth2 (Checkout) | Capture / cancel / refund / reverse. |
+| Route                                  | Authentication           | Purpose                                                                                                               |
+| -------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `GET /operations/config`               | Session (`X-Session-Id`) | Return the public MONEI account ID, MONEI.js session ID, amount, currency and payment method settings.                |
+| `GET /payment-amount`                  | Session                  | Return the amount left to pay on the cart.                                                                            |
+| `POST /payments`                       | Session                  | Create a commercetools payment and a MONEI payment. Return the two payment references and the onsite expiration time. |
+| `POST /payments/:ref/sync`             | Session                  | Read the status from MONEI and update the payment on the session cart.                                                |
+| `POST /webhooks/monei`                 | `MONEI-Signature`        | Verify the callback and read the payment from MONEI before updating commercetools.                                    |
+| `GET /operations/status`               | Merchant Center JWT      | Check commercetools scopes and MONEI credentials.                                                                     |
+| `GET /operations/payment-components`   | Merchant Center JWT      | List the configured payment components and the embedded drop-in.                                                      |
+| `POST /operations/payment-intents/:id` | OAuth2                   | Capture, cancel, refund or reverse a payment.                                                                         |
 
 ## Payment flow
 
-1. Enabler calls `POST /payments` with the method (and a MONEI.js `paymentToken` for cards/wallets).
-2. Processor creates the commercetools Payment (`paymentInterface: monei`), attaches it to the cart, then creates the MONEI payment with `orderId = <ct payment id>`, `callbackUrl = <CONNECT_SERVICE_URL>/webhooks/monei` and the return URLs.
-3. The MONEI status is mapped onto a transaction (`SUCCEEDED → Charge/Success`, `PENDING → Charge/Pending`, `AUTHORIZED → Authorization/Success`, …) and `interfaceId` is set to the MONEI payment id.
-4. For Bizum and 3DS challenges the enabler redirects the shopper to `redirectUrl`. When the payment reaches a final state MONEI posts it to `/webhooks/monei`; the processor verifies the signature on the raw bytes, finds the Payment by `interfaceId` (falling back to `orderId`) and adds the resulting transaction unless it is already there.
-5. Capture, cancel and refund come in through `/operations/payment-intents` and go out to MONEI before the Payment is updated. A MONEI error or a `FAILED` result is recorded as a `Failure` transaction and reported as `rejected`. A result that is not final yet is recorded as `Pending` and reported as `received`. If the commercetools update fails after MONEI succeeded, the request fails with an error; it is not reported as rejected.
+1. The enabler sends the selected method to `POST /payments`.
+2. The processor gets the amount from the session cart. It adds a commercetools payment to the cart. It uses the commercetools payment ID as the MONEI `orderId`.
+3. The processor sets the callback URL on the MONEI payment. It records an initial Authorization for `AUTH` or an initial Charge for `SALE`. Bizum always uses `SALE`.
+4. The enabler uses MONEI.js to confirm the payment. It calls the sync route to check the result.
+5. The processor also accepts signed callbacks. It uses the MONEI payment ID to read the current state from MONEI. It finds the commercetools payment by its interface ID or by `metadata.ctPaymentId`.
 
-`MONEI_TRANSACTION_TYPE` (`SALE` by default, or `AUTH`) applies to cards, Bizum, Apple Pay and Google Pay. SEPA Direct Debit is always a sale.
+The processor uses `CONNECT_SERVICE_URL` for the callback URL in Connect. For a `pk_` key, it verifies the `v1` signature with the API key. For an `mk_` key, it verifies the `v2` signature with a secret from `MONEI_SIGNING_SECRET`. During rotation, include the new and previous secrets in a comma-separated list.
 
-## Configuration
+Use commercetools for capture, cancellation and refunds. PayPal requires full capture. Captures and refunds from the MONEI Dashboard do not sync automatically. MONEI sends no callback for `EXPIRED`.
 
-See `connect.yaml` at the repository root. MONEI-specific keys: `MONEI_API_KEY` (secured; also verifies webhook signatures), `MONEI_ACCOUNT_ID`, `MONEI_ENVIRONMENT`, `MONEI_PAYMENT_METHODS_ENABLED`, `MONEI_TRANSACTION_TYPE`, `MONEI_WEBHOOK_TOLERANCE_SECONDS`, `MERCHANT_RETURN_URL`. `CONNECT_SERVICE_URL` is injected by Connect and used to build the callback URL.
+## Configuration and development
 
-## Development
+Use the configuration and the core API client scopes in the [connector README](../README.md#deployment-configuration).
 
-```bash
-npm install
-npm test          # Vitest, no network
+```sh
+npm ci
+npm test
 npm run lint
-npm run build && npm start
+npm run build
 ```
+
+Set the processor environment before you run `npm run dev`. For the full local stack, follow the [end-to-end test setup](../e2e/README.md).

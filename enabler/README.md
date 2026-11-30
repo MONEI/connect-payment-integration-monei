@@ -1,50 +1,51 @@
-# MONEI payment connector — enabler
+# MONEI payment connector enabler
 
-Browser library for commercetools Checkout (and custom storefronts) built on the payment-integration template's `Enabler` contract: `createComponentBuilder`, `createDropinBuilder`, `isAvailable`, `submit`, `onComplete`. Bundles: `public/monei-enabler.umd.js` (global `Enabler`) and `public/monei-enabler.es.js`.
+The enabler implements the commercetools Checkout `Enabler` contract. You can use it in a custom storefront. It loads MONEI.js v3 from MONEI. MONEI.js collects card data in MONEI-hosted iframes.
 
-Card data is collected by **MONEI.js** inside MONEI-hosted iframes and never touches the page (SAQ A). MONEI.js is always loaded from `https://js.monei.com/v3/monei.js`, never bundled.
+The build writes `monei-enabler.umd.js` and `monei-enabler.es.js` to `public/`. The UMD bundle exposes `Enabler.Enabler` in the browser.
 
-## Components
+## Onsite components
 
-| Type | Renders | Submit | Flow |
-|---|---|---|---|
-| `card` | MONEI.js `CardInput` (iframe) | Checkout button or own button | tokenise in browser → `POST /payments` with token → 3DS challenge redirect if MONEI asks |
-| `bizum` | MONEI.js `Bizum` request-to-pay button, or own "Pay with Bizum" button with `showPayButton` | own button / Checkout | token (RTP) or redirect; back on the return URL the enabler confirms with the processor |
-| `applePay` / `googlePay` | MONEI.js `PaymentRequest` | the wallet sheet (`componentHasSubmit=false`) | wallet token → `POST /payments` |
-| drop-in `embedded` | card + Bizum in one block | Checkout | as above |
+| Component               | Display                                                                                             |
+| ----------------------- | --------------------------------------------------------------------------------------------------- |
+| `card`                  | MONEI.js card input. Use the checkout submit control or set `showPayButton` for a separate button.  |
+| `bizum`                 | MONEI.js Bizum button. If the storefront supplies a country code, the button requires `ES` or `AD`. |
+| `paypal`                | MONEI.js PayPal button.                                                                             |
+| `applePay`, `googlePay` | MONEI.js Payment Request button. The button appears when MONEI.js reports wallet availability.      |
+| `embedded`              | Drop-in with the configured card, Bizum, PayPal and wallet components.                              |
 
-`isAvailable()` hides Bizum outside `ES`/`AD` when Checkout passes `countryCode`, and hides wallets the browser cannot show.
+For a custom storefront, mount one wallet component when both wallets are in the configuration. MONEI.js selects the wallet for the device. To use Apple Pay, register the storefront domain in the MONEI Dashboard.
 
-`applePay` and `googlePay` both render MONEI.js `PaymentRequest`, which shows the wallet the device supports. If you mount both components, the same button shows twice. Mount only one of them.
+The enabler supports onsite checkout in this version. Hosted checkout, stored cards and express checkout are pending.
 
-## How it talks to the processor
+## Payment flow
 
-All calls carry `X-Session-Id`. The enabler never sees amounts from the page: `GET /payment-amount` returns the session cart's amount for the wallet / Bizum buttons, and `POST /payments` derives everything else server-side.
+1. The enabler gets the public payment settings from `GET /operations/config`. It sends the commercetools session ID in `X-Session-Id` on each request to the processor.
+2. MONEI.js gives the enabler a one-time token. The enabler calls `POST /payments` with the selected method.
+3. The enabler passes the token to MONEI.js to confirm the payment. MONEI.js handles any payment challenge.
+4. The enabler calls `POST /payments/:ref/sync` to check the payment. It polls while the payment is processing, up to its expiration time.
+5. The enabler calls `onComplete` with the result and the commercetools payment reference. If the shopper returns with a `ctPaymentReference` in the URL, the enabler also calls the sync route when it starts.
 
-Return URL: the enabler sends the current page URL with `ctPaymentReference={paymentReference}`; the processor substitutes the commercetools Payment id before passing it to MONEI. On load, if that parameter is present, the enabler calls `GET /payments/:id`, which syncs the Payment with MONEI, and fires `onComplete`.
+## Mount a card component
 
-## Usage
+Import the enabler bundle from your assets deployment. Pass the processor URL and the commercetools session ID from your storefront. Supply your own handlers for the payment result and errors.
 
-```html
-<script src="https://assets-<connector>.<region>.commercetools.app/monei-enabler.umd.js"></script>
-<script>
-  const enabler = new Enabler({
-    processorUrl, sessionId, locale: 'es-ES', countryCode: 'ES',
-    onComplete: ({ isSuccess, paymentReference }) => { /* create the Order server-side on webhook, not here */ },
-    onError: (err) => console.error(err),
-  });
-  const bizum = (await enabler.createComponentBuilder('bizum')).build({ showPayButton: true });
-  await bizum.mount('#bizum');
-</script>
+```js
+import { Enabler } from './monei-enabler.es.js';
+
+const enabler = new Enabler({ processorUrl, sessionId, onComplete, onError });
+const builder = await enabler.createComponentBuilder('card');
+const card = builder.build({ showPayButton: true });
+await card.mount('#card');
 ```
 
 ## Development
 
-```bash
-npm install
+```sh
+npm ci
 npm run lint
-npm test        # Vitest, no DOM needed
-npm run build   # tsc + vite → public/
+npm test
+npm run build
 ```
 
-Not yet supported: stored payment methods, express checkout, SEPA Direct Debit component.
+Follow the [end-to-end test setup](../e2e/README.md) to run the Vite storefront with a local processor.

@@ -1,29 +1,94 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { Mock } from 'vitest';
-import { createHmac } from 'crypto';
+import { ErrorGeneral, ErrorResourceNotFound } from '@commercetools/connect-payments-sdk';
+import type { Payment } from '@commercetools/platform-sdk';
+import { ApiException, Monei } from '@monei-js/node-sdk';
 import Fastify, { FastifyInstance } from 'fastify';
+import { createHmac } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import * as Config from '../src/config/config';
+import { log } from '../src/libs/logger';
+import * as MoneiClient from '../src/libs/monei';
+import { paymentSDK } from '../src/payment-sdk';
 import { webhookRoutes } from '../src/routes/monei-webhook.route';
 import { MoneiPaymentService } from '../src/services/monei-payment.service';
+import { mockGetPaymentResultWithoutTransactions } from './utils/mock-payment-results';
 
-const KEY = 'pk_test_key';
-const sign = (payload: string, key = KEY, t = 1700000000) =>
-  `t=${t},v1=${createHmac('sha256', key).update(`${t}.${payload}`).digest('hex')}`;
+const partnerKey = 'pk_test_example';
+const merchantKey = 'mk_test_example';
+const currentSecret = 'mksec_current';
+const oldSecret = 'mksec_previous';
+const moneiPaymentId = 'monei-payment-id';
+const body = JSON.stringify({ id: moneiPaymentId, status: 'SUCCEEDED' });
+const baseChargeId = 'base-charge-id';
+const ctPayment: Payment = {
+  ...mockGetPaymentResultWithoutTransactions,
+  interfaceId: moneiPaymentId,
+  transactions: [
+    {
+      id: baseChargeId,
+      type: 'Charge',
+      state: 'Pending',
+      amount: mockGetPaymentResultWithoutTransactions.amountPlanned,
+      interactionId: moneiPaymentId,
+      interfaceId: moneiPaymentId,
+    },
+  ],
+};
+
+type MoneiPayment = Awaited<ReturnType<Monei['payments']['get']>>;
+const snapshot: MoneiPayment = {
+  id: moneiPaymentId,
+  accountId: Config.config.moneiAccountId,
+  orderId: ctPayment.id,
+  amount: ctPayment.amountPlanned.centAmount,
+  currency: ctPayment.amountPlanned.currencyCode,
+  status: 'PENDING',
+  livemode: false,
+  metadata: { ctPaymentId: ctPayment.id },
+};
+
+function sign(payload: string, key = partnerKey, version = 'v1') {
+  const timestamp = 1700000000;
+  const digest = createHmac('sha256', key).update(`${timestamp}.${payload}`).digest('hex');
+  return `t=${timestamp},${version}=${digest}`;
+}
+
+function apiError(statusCode: number) {
+  return new ApiException({ status: 'ERROR', statusCode, message: 'Upstream error', requestId: '', requestTime: '' });
+}
 
 describe('POST /webhooks/monei', () => {
   let app: FastifyInstance;
-  let apply: Mock<MoneiPaymentService['applyMoneiPayment']>;
+  const fetchPayment = vi.fn<Monei['payments']['get']>();
 
-  beforeEach(async () => {
+  function configureSigning(key: string, secrets: string[] = []) {
     vi.spyOn(Config, 'getConfig').mockReturnValue({
       ...Config.config,
-      moneiApiKey: KEY,
-      moneiWebhookToleranceSeconds: 0,
+      moneiApiKey: key,
+      moneiSigningSecrets: secrets,
     });
-    apply = vi.fn<MoneiPaymentService['applyMoneiPayment']>().mockResolvedValue({ ctPaymentId: 'ct1', applied: true });
+    const monei = new Monei(key);
+    vi.spyOn(monei.payments, 'get').mockImplementation(fetchPayment);
+    vi.spyOn(MoneiClient, 'getMoneiClient').mockReturnValue(monei);
+  }
+
+  beforeEach(async () => {
+    fetchPayment.mockReset().mockResolvedValue(snapshot);
+    configureSigning(partnerKey);
+    vi.spyOn(paymentSDK.ctPaymentService, 'findPaymentsByInterfaceId').mockResolvedValue([ctPayment]);
+    vi.spyOn(paymentSDK.ctAPI.payment, 'getPaymentById').mockResolvedValue(ctPayment);
+    vi.spyOn(paymentSDK.ctAPI.payment, 'updatePayment').mockResolvedValue(ctPayment);
+    vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(log, 'error').mockImplementation(() => undefined);
+
     app = Fastify();
     await app.register(webhookRoutes, {
-      paymentService: { applyMoneiPayment: apply } as unknown as MoneiPaymentService,
+      paymentService: new MoneiPaymentService({
+        ctCartService: paymentSDK.ctCartService,
+        ctPaymentService: paymentSDK.ctPaymentService,
+        ctPaymentMethodService: paymentSDK.ctPaymentMethodService,
+        ctRecurringPaymentJobService: paymentSDK.ctRecurringPaymentJobService,
+        moneiClient: MoneiClient.getMoneiClient(),
+      }),
     });
     await app.ready();
   });
@@ -33,50 +98,83 @@ describe('POST /webhooks/monei', () => {
     vi.restoreAllMocks();
   });
 
-  const post = (payload: string, headers: Record<string, string>) =>
-    app.inject({
+  function post(payload: string, signature?: string) {
+    return app.inject({
       method: 'POST',
       url: '/webhooks/monei',
       payload,
-      headers: { 'content-type': 'application/json', ...headers },
+      headers: {
+        'content-type': 'application/json',
+        ...(signature === undefined ? {} : { 'monei-signature': signature }),
+      },
     });
+  }
 
-  test('accepts and applies a bare Payment only when the exact request bytes match the signature', async () => {
-    const payment = { id: 'mp_1', status: 'SUCCEEDED', orderId: 'ct1' };
-    const body = JSON.stringify(payment, null, 2);
-    const headers = { 'MONEI-Signature': sign(body) };
-    const res = await post(body, headers);
-    expect(res.statusCode).toBe(200);
-    expect(apply).toHaveBeenCalledWith(payment);
-    expect(res.json()).toEqual({ received: true, ctPaymentId: 'ct1', applied: true });
+  test('accepts a v2 callback signed with the second secret during mk_ rotation', async () => {
+    configureSigning(merchantKey, [currentSecret, oldSecret]);
 
-    expect((await post(JSON.stringify(payment), headers)).statusCode).toBe(401);
-    expect(apply).toHaveBeenCalledTimes(1);
+    expect((await post(body, sign(body, oldSecret, 'v2'))).statusCode).toBe(200);
   });
 
-  test('unwraps an account-webhook event envelope', async () => {
-    const body = JSON.stringify({ type: 'charge.succeeded', object: { id: 'mp_3', status: 'SUCCEEDED' } });
-    const res = await post(body, { 'MONEI-Signature': sign(body) });
-    expect(res.statusCode).toBe(200);
-    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ id: 'mp_3' }));
+  test('rejects a v1-only header with an mk_ key even when the HMAC uses that key', async () => {
+    configureSigning(merchantKey, [currentSecret]);
+
+    expect((await post(body, sign(body, merchantKey))).statusCode).toBe(401);
+    expect(fetchPayment).not.toHaveBeenCalled();
   });
 
-  test('rejects a bad signature with 401 and does not touch commercetools', async () => {
-    const body = JSON.stringify({ id: 'mp_1', status: 'SUCCEEDED' });
-    expect((await post(body, { 'MONEI-Signature': sign(body, 'wrong') })).statusCode).toBe(401);
-    expect((await post(body, { 'MONEI-Signature': 'deadbeef' })).statusCode).toBe(401);
-    expect((await post(body, {})).statusCode).toBe(401);
-    expect(apply).not.toHaveBeenCalled();
+  test('accepts a pk_ callback signed with just v1 and acknowledges a missing CT Payment', async () => {
+    vi.mocked(paymentSDK.ctPaymentService.findPaymentsByInterfaceId).mockResolvedValue([]);
+    vi.mocked(paymentSDK.ctAPI.payment.getPaymentById).mockRejectedValue(new ErrorResourceNotFound(ctPayment.id));
+    const payload = JSON.stringify({ id: moneiPaymentId });
+
+    expect((await post(payload, sign(payload))).statusCode).toBe(200);
+    expect(paymentSDK.ctAPI.payment.getPaymentById).toHaveBeenCalledWith(ctPayment.id);
+    expect(log.warn).toHaveBeenCalledWith(expect.any(String), { moneiPaymentId });
   });
 
-  test('returns 400 for a signed body that is not a payment', async () => {
-    const body = JSON.stringify({ hello: 'world' });
-    expect((await post(body, { 'MONEI-Signature': sign(body) })).statusCode).toBe(400);
+  test('rejects a missing signature before fetching the payment', async () => {
+    expect((await post(body)).statusCode).toBe(401);
+    expect(fetchPayment).not.toHaveBeenCalled();
   });
 
-  test('returns 500 so MONEI retries when commercetools fails', async () => {
-    apply.mockRejectedValue(new Error('ct down'));
-    const body = JSON.stringify({ id: 'mp_1', status: 'SUCCEEDED' });
-    expect((await post(body, { 'MONEI-Signature': sign(body) })).statusCode).toBe(500);
+  test('applies FAILED from the re-fetch when a signed callback says SUCCEEDED', async () => {
+    fetchPayment.mockResolvedValue({ ...snapshot, status: 'FAILED' });
+
+    expect((await post(body, sign(body))).statusCode).toBe(200);
+    expect(fetchPayment).toHaveBeenCalledExactlyOnceWith(moneiPaymentId, expect.any(Object));
+    expect(paymentSDK.ctPaymentService.findPaymentsByInterfaceId).toHaveBeenCalledWith({
+      interfaceId: moneiPaymentId,
+    });
+    expect(paymentSDK.ctAPI.payment.updatePayment).toHaveBeenCalledExactlyOnceWith({
+      resource: { id: ctPayment.id, version: ctPayment.version },
+      actions: [{ action: 'changeTransactionState', transactionId: baseChargeId, state: 'Failure' }],
+    });
+  });
+
+  test('acknowledges a MONEI re-fetch 404 but returns 500 on an outage so MONEI retries', async () => {
+    fetchPayment.mockRejectedValueOnce(apiError(404)).mockRejectedValueOnce(apiError(503));
+    const signature = sign(body);
+
+    expect((await post(body, signature)).statusCode).toBe(200);
+    expect(log.warn).toHaveBeenCalledWith(expect.any(String), { moneiPaymentId });
+    expect((await post(body, signature)).statusCode).toBe(500);
+    expect(paymentSDK.ctPaymentService.findPaymentsByInterfaceId).not.toHaveBeenCalled();
+  });
+
+  test('returns 500 when commercetools fails to write the applied result so MONEI retries', async () => {
+    fetchPayment.mockResolvedValue({ ...snapshot, status: 'FAILED' });
+    vi.mocked(paymentSDK.ctAPI.payment.updatePayment).mockRejectedValue(new ErrorGeneral());
+
+    expect((await post(body, sign(body))).statusCode).toBe(500);
+  });
+
+  test('verifies the exact UTF-8 body with extra spaces and rejects the same JSON re-serialized', async () => {
+    const spacedBody = JSON.stringify({ id: moneiPaymentId, description: 'Pago válido' }, null, 2);
+    const signature = sign(spacedBody);
+
+    expect((await post(spacedBody, signature)).statusCode).toBe(200);
+    expect((await post(JSON.stringify(JSON.parse(spacedBody)), signature)).statusCode).toBe(401);
+    expect(fetchPayment).toHaveBeenCalledOnce();
   });
 });

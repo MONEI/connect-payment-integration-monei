@@ -194,3 +194,16 @@
 .hidden {
   display: none;
 }
+
+.cardholder {
+  display: grid;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+
+  input {
+    padding: 0.75rem;
+    border: 1px solid variables.$color-border-default;
+    border-radius: variables.$border-radius;
+    font: inherit;
+  }
+}

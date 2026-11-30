@@ -10,8 +10,6 @@ x-processor-environment: &processor-environment
   CTP_CHECKOUT_URL: https://checkout.${CTP_REGION:-invalid}.commercetools.com
   CTP_JWKS_URL: http://jwt-mock:9002/jwt/.well-known/jwks.json
   CTP_JWT_ISSUER: https://issuer.com
-  MONEI_API_KEY: ${MONEI_TEST_PK_KEY:-}
-  MONEI_ENVIRONMENT: test
   LOGGER_LEVEL: silent
 
 x-processor: &processor
@@ -32,20 +30,26 @@ services:
       target: processor
     environment:
       <<: *processor-environment
+      MONEI_API_KEY: ${E2E_SALE_API_KEY:-${MONEI_TEST_PK_KEY:-}}
+      MONEI_SIGNING_SECRET: ${E2E_SALE_SIGNING_SECRET:-}
       CONNECT_SERVICE_URL: ${E2E_TUNNEL_URL:-}/sale
       MONEI_TRANSACTION_TYPE: SALE
-      MONEI_PAYMENT_METHODS_ENABLED: card,bizum,paypal,applePay,googlePay
+      MONEI_METHODS: card:onsite,bizum:onsite,paypal:onsite,applePay:onsite,googlePay:onsite
       STORED_PAYMENT_METHODS_ENABLED: 'true'
     ports: ['127.0.0.1:18380:8080']
 
   processor-auth:
     <<: *processor
     profiles: [auth]
+    volumes:
+      - ./scripts/observe-monei.cjs:/observe-monei.cjs:ro
     environment:
       <<: *processor-environment
+      NODE_OPTIONS: --require=/observe-monei.cjs
+      MONEI_API_KEY: ${MONEI_TEST_PK_KEY:-}
       CONNECT_SERVICE_URL: ${E2E_TUNNEL_URL:-}/auth
       MONEI_TRANSACTION_TYPE: AUTH
-      MONEI_PAYMENT_METHODS_ENABLED: card,paypal
+      MONEI_METHODS: card:onsite,paypal:onsite
       STORED_PAYMENT_METHODS_ENABLED: 'false'
     ports: ['127.0.0.1:18381:8080']
 

@@ -1,87 +1,79 @@
-import { DropinComponent, DropinOptions, PaymentDropinBuilder } from "../payment-enabler/payment-enabler";
+import type { DropinComponent, DropinOptions, PaymentDropinBuilder } from "../payment-enabler/payment-enabler";
 import type { BaseOptions } from "../payment-enabler/payment-enabler-monei";
 import { Card } from "../components/payment-methods/card/card";
-import { Bizum } from "../components/payment-methods/bizum/bizum";
+import { MoneiButton } from "../components/button";
 import styles from "../style/style.module.scss";
 
 export class DropinEmbeddedBuilder implements PaymentDropinBuilder {
-  public dropinHasSubmit = true;
-  constructor(private baseOptions: BaseOptions) {}
+  public readonly dropinHasSubmit: boolean;
+
+  constructor(private readonly baseOptions: BaseOptions) {
+    this.dropinHasSubmit = baseOptions.config.methods.some(({ method, mode }) => method === "card" && mode === "onsite");
+  }
+
   build(config: DropinOptions): DropinComponent {
     const dropin = new MoneiDropin(this.baseOptions, config);
-    config.onDropinReady?.();
+    void config.onDropinReady?.();
     return dropin;
   }
 }
 
-/**
- * Minimal embedded drop-in: card fields plus a Bizum option. The MONEI.js PaymentRequest button is not
- * included here because wallets submit themselves; use the applePay/googlePay components for those.
- */
 export class MoneiDropin implements DropinComponent {
-  private card: Card;
-  private bizum: Bizum;
-  private selected: "card" | "bizum" = "card";
+  private readonly card: Card;
+  private readonly components: (Card | MoneiButton)[];
   private wrapper?: HTMLElement;
 
-  constructor(
-    private baseOptions: BaseOptions,
-    private options: DropinOptions,
-  ) {
-    this.card = new Card(baseOptions, { showPayButton: false });
-    this.bizum = new Bizum(baseOptions, { showPayButton: true });
+  constructor(baseOptions: BaseOptions, options: DropinOptions) {
+    const componentOptions = {
+      showPayButton: options.showPayButton,
+      onPayButtonClick: async () => {
+        await options.onPayButtonClick?.();
+        return {};
+      },
+    };
+    this.card = new Card(baseOptions, componentOptions);
+    const wallet = baseOptions.config.methods.find(({ method, mode }) =>
+      (method === "applePay" || method === "googlePay") && mode === "onsite",
+    );
+    this.components = [
+      this.card,
+      new MoneiButton("bizum", baseOptions, componentOptions),
+      new MoneiButton("paypal", baseOptions, componentOptions),
+    ];
+    // One PaymentRequest lets monei.js choose the wallet for this browser.
+    if (wallet) {
+      this.components.push(new MoneiButton(wallet.method === "applePay" ? "applePay" : "googlePay", baseOptions, componentOptions));
+    }
   }
 
   async mount(selector: string): Promise<void> {
     const container = document.querySelector<HTMLElement>(selector);
     if (!container) throw new Error(`Mount target not found: ${selector}`);
-    // A second mount releases the first, so its wrapper and MONEI components never leak.
-    await this.destroy();
+    const release = this.destroy();
     const wrapper = document.createElement("div");
-    this.wrapper = wrapper;
-    const bizumAvailable = await this.bizum.isAvailable();
-    if (this.wrapper !== wrapper) return;
     wrapper.id = "monei-dropin";
     wrapper.className = styles.wrapper;
-    wrapper.innerHTML = `<label><input type="radio" name="monei-method" value="card" checked> Card</label>
-         <div id="monei-dropin-card"></div>
-         ${bizumAvailable ? `<label><input type="radio" name="monei-method" value="bizum"> Bizum</label><div id="monei-dropin-bizum" class="${styles.hidden}"></div>` : ""}`;
+    this.wrapper = wrapper;
     container.prepend(wrapper);
-    await this.card.mount("#monei-dropin-card");
-    if (this.wrapper !== wrapper) return;
-    if (bizumAvailable) await this.bizum.mount("#monei-dropin-bizum");
-    wrapper.querySelectorAll<HTMLInputElement>('input[name="monei-method"]').forEach((input) =>
-      input.addEventListener("change", () => {
-        this.selected = input.value as "card" | "bizum";
-        wrapper.querySelector("#monei-dropin-card")?.classList.toggle(styles.hidden, this.selected !== "card");
-        wrapper.querySelector("#monei-dropin-bizum")?.classList.toggle(styles.hidden, this.selected !== "bizum");
-      }),
-    );
+    await release;
+
+    await Promise.all(this.components.map(async (component) => {
+      if (!await component.isAvailable() || this.wrapper !== wrapper) return;
+      const slot = document.createElement("div");
+      wrapper.appendChild(slot);
+      await component.mount(slot);
+    }));
   }
 
   async destroy(): Promise<void> {
     const wrapper = this.wrapper;
     if (!wrapper) return;
     this.wrapper = undefined;
-    this.selected = "card";
-    try {
-      await Promise.all([this.card.destroy(), this.bizum.destroy()]);
-    } finally {
-      wrapper.remove();
-    }
+    wrapper.remove();
+    await Promise.all(this.components.map((component) => component.destroy()));
   }
 
   async submit(): Promise<void> {
-    await this.options.onPayButtonClick?.();
-    if (this.selected === "card") {
-      if (!(await this.card.isValid())) {
-        await this.card.showValidation();
-        return;
-      }
-      await this.card.submit({});
-    } else {
-      await this.bizum.submit({});
-    }
-    void this.baseOptions;
+    await this.card.submit();
   }
 }

@@ -1,15 +1,19 @@
-import { SessionHeaderAuthenticationHook } from '@commercetools/connect-payments-sdk';
+import { ErrorAuthErrorResponse, SessionHeaderAuthenticationHook } from '@commercetools/connect-payments-sdk';
 import { Type } from '@sinclair/typebox';
 import { FastifyInstance, FastifyPluginOptions } from 'fastify';
 import {
+  PaymentErrorSchema,
+  PaymentErrorSchemaDTO,
   PaymentRequestSchema,
   PaymentRequestSchemaDTO,
   PaymentResponseSchema,
   PaymentResponseSchemaDTO,
-  PaymentStatusResponseSchema,
-  PaymentStatusResponseSchemaDTO,
+  PaymentSyncResponseSchema,
+  PaymentSyncResponseSchemaDTO,
 } from '../dtos/monei-payment.dto';
-import { MoneiPaymentService } from '../services/monei-payment.service';
+import { errorHandler } from '../libs/fastify/error-handler';
+import { log } from '../libs/logger';
+import { MoneiPaymentService, PaymentCreateError } from '../services/monei-payment.service';
 
 type PaymentRoutesOptions = {
   paymentService: MoneiPaymentService;
@@ -21,18 +25,37 @@ type PaymentRoutesOptions = {
  * the cart, the amount and the customer come from the session, never from the request body.
  */
 export const paymentRoutes = async (fastify: FastifyInstance, opts: FastifyPluginOptions & PaymentRoutesOptions) => {
-  fastify.post<{ Body: PaymentRequestSchemaDTO; Reply: PaymentResponseSchemaDTO }>(
+  fastify.post<{ Body: PaymentRequestSchemaDTO; Reply: PaymentResponseSchemaDTO | PaymentErrorSchemaDTO }>(
     '/payments',
     {
       preHandler: [opts.sessionHeaderAuthHook.authenticate()],
       schema: {
         body: PaymentRequestSchema,
-        response: { 200: PaymentResponseSchema },
+        response: {
+          200: PaymentResponseSchema,
+          400: PaymentErrorSchema,
+          409: PaymentErrorSchema,
+          500: PaymentErrorSchema,
+          503: PaymentErrorSchema,
+        },
+      },
+      errorHandler: (error, request, reply) => {
+        if (error instanceof ErrorAuthErrorResponse) return errorHandler(error, request, reply);
+        if (error instanceof PaymentCreateError) {
+          const { code, message, paymentReference, statusCode } = error;
+          return reply.status(statusCode).send({ code, message, paymentReference });
+        }
+        const status = error.statusCode;
+        if (error.validation || (status && status >= 400 && status < 500)) {
+          return reply.status(status ?? 400).send({ code: 'refused', message: 'Invalid payment request.' });
+        }
+        log.error('Could not create a payment in commercetools');
+        return reply.status(500).send({ code: 'status_unknown', message: 'The payment could not be created.' });
       },
     },
     async (request, reply) => {
-      const resp = await opts.paymentService.createPayment({ data: request.body });
-      return reply.status(200).send(resp);
+      const result = await opts.paymentService.createPayment({ data: request.body });
+      return reply.status(200).send(result);
     },
   );
 
@@ -53,18 +76,18 @@ export const paymentRoutes = async (fastify: FastifyInstance, opts: FastifyPlugi
     },
   );
 
-  fastify.get<{ Params: { id: string }; Reply: PaymentStatusResponseSchemaDTO }>(
-    '/payments/:id',
+  fastify.post<{ Params: { ref: string }; Reply: PaymentSyncResponseSchemaDTO }>(
+    '/payments/:ref/sync',
     {
       preHandler: [opts.sessionHeaderAuthHook.authenticate()],
       schema: {
-        params: Type.Object({ id: Type.String() }),
-        response: { 200: PaymentStatusResponseSchema },
+        params: Type.Object({ ref: Type.String() }),
+        response: { 200: PaymentSyncResponseSchema },
       },
     },
     async (request, reply) => {
-      const result = await opts.paymentService.getPaymentStatus(request.params.id);
-      return reply.status(200).send({ paymentReference: request.params.id, ...result });
+      const result = await opts.paymentService.syncPayment(request.params.ref);
+      return reply.status(200).send(result);
     },
   );
 };

@@ -33,6 +33,7 @@ export type ReversePaymentRequest = {
 export type PaymentProviderModificationResponse = {
   outcome: PaymentModificationStatus;
   pspReference: string;
+  message?: string;
 };
 
 export type ConfigResponse = ConfigResponseSchemaDTO;
