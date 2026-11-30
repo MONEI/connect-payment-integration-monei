@@ -1,24 +1,25 @@
 import type { Payment } from '@commercetools/connect-payments-sdk';
+import { ApiException, Monei } from '@monei-js/node-sdk';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Mocked, MockInstance } from 'vitest';
 import * as Config from '../src/config/config';
 import * as FastifyContext from '../src/libs/fastify/context/context';
-import { MoneiClient } from '../src/libs/monei/client';
-import { MoneiPayment } from '../src/libs/monei/types';
 import { paymentSDK } from '../src/payment-sdk';
 import { MoneiPaymentService } from '../src/services/monei-payment.service';
+import { MoneiPayment } from '../src/services/types/monei-payment.type';
 import { mockGetCartResult } from './utils/mock-cart-data';
 import { mockGetPaymentResult, mockGetPaymentResultWithoutTransactions } from './utils/mock-payment-results';
 
 const originalConfig = { ...Config.config };
 const baseConfig = {
-  moneiApiKey: 'pk_test_key',
-  moneiAccountId: 'acc_123',
-  moneiEnvironment: 'test',
-  moneiPaymentMethodsEnabled: 'bizum,card,applePay',
+  moneiMethods: new Map([
+    ['bizum', 'onsite'],
+    ['card', 'onsite'],
+    ['applePay', 'onsite'],
+  ]),
   connectServiceUrl: 'https://processor.example.com',
   merchantReturnUrl: 'https://shop.example.com/return',
-  storedPaymentMethodsEnabled: 'false',
+  storedPaymentMethodsEnabled: false,
   moneiTransactionType: 'SALE',
 } satisfies Partial<typeof Config.config>;
 
@@ -26,6 +27,8 @@ const moneiPayment = (over: Partial<MoneiPayment> = {}): MoneiPayment => ({
   id: 'mp_1',
   amount: 150000,
   currency: 'EUR',
+  accountId: Config.config.moneiAccountId,
+  livemode: false,
   orderId: '123456',
   status: 'PENDING',
   transactionType: 'SALE',
@@ -34,16 +37,20 @@ const moneiPayment = (over: Partial<MoneiPayment> = {}): MoneiPayment => ({
 
 const fakeClient = () =>
   ({
-    createPayment: vi.fn<MoneiClient['createPayment']>(),
-    confirmPayment: vi.fn<MoneiClient['confirmPayment']>(),
-    getPayment: vi.fn<MoneiClient['getPayment']>(),
-    capturePayment: vi.fn<MoneiClient['capturePayment']>(),
-    cancelPayment: vi.fn<MoneiClient['cancelPayment']>(),
-    refundPayment: vi.fn<MoneiClient['refundPayment']>(),
-  }) as unknown as Mocked<MoneiClient>;
+    payments: {
+      create: vi.fn<Monei['payments']['create']>(),
+      get: vi.fn<Monei['payments']['get']>(),
+      capture: vi.fn<Monei['payments']['capture']>(),
+      cancel: vi.fn<Monei['payments']['cancel']>(),
+      refund: vi.fn<Monei['payments']['refund']>(),
+    },
+    paymentMethods: {
+      getAllowed: vi.fn<Monei['paymentMethods']['getAllowed']>(),
+    },
+  }) as unknown as Mocked<Monei>;
 
 describe('MoneiPaymentService', () => {
-  let client: Mocked<MoneiClient>;
+  let client: Mocked<Monei>;
   let service: MoneiPaymentService;
   let createCtPayment: MockInstance<(typeof paymentSDK.ctPaymentService)['createPayment']>;
   let updateCtPayment: MockInstance<(typeof paymentSDK.ctPaymentService)['updatePayment']>;
@@ -82,7 +89,7 @@ describe('MoneiPaymentService', () => {
 
   describe('createPayment', () => {
     test('Bizum: creates the CT Payment, a PENDING Charge and returns the redirect URL', async () => {
-      client.createPayment.mockResolvedValue(
+      client.payments.create.mockResolvedValue(
         moneiPayment({
           nextAction: { type: 'BIZUM_CHALLENGE', redirectUrl: 'https://bizum/redirect', mustRedirect: true },
         }),
@@ -93,7 +100,7 @@ describe('MoneiPaymentService', () => {
       });
 
       expect(createCtPayment).toHaveBeenCalledTimes(1);
-      const moneiReq = client.createPayment.mock.calls[0][0];
+      const moneiReq = client.payments.create.mock.calls[0][0];
       // amount/currency come from the commercetools Payment that was just created, never from the request body
       expect(moneiReq).toMatchObject({
         amount: mockGetPaymentResultWithoutTransactions.amountPlanned.centAmount,
@@ -104,8 +111,6 @@ describe('MoneiPaymentService', () => {
         callbackUrl: 'https://processor.example.com/webhooks/monei',
         completeUrl: 'https://shop.example.com/return',
       });
-      // idempotency key = CT payment id
-      expect(client.createPayment.mock.calls[0][1]).toBe(mockGetPaymentResultWithoutTransactions.id);
 
       expect(updateCtPayment).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -123,38 +128,38 @@ describe('MoneiPaymentService', () => {
     });
 
     test('substitutes the {paymentReference} placeholder in the return URL with the CT payment id', async () => {
-      client.createPayment.mockResolvedValue(moneiPayment());
+      client.payments.create.mockResolvedValue(moneiPayment());
       await service.createPayment({
         data: {
           paymentMethod: { type: 'bizum' as never },
           returnUrl: 'https://shop.example.com/return?ctPaymentReference=%7BpaymentReference%7D',
         },
       });
-      expect(client.createPayment.mock.calls[0][0].completeUrl).toBe(
+      expect(client.payments.create.mock.calls[0][0].completeUrl).toBe(
         `https://shop.example.com/return?ctPaymentReference=${mockGetPaymentResultWithoutTransactions.id}`,
       );
     });
 
     test('return URL: enabler value, else the session merchant return URL, else MERCHANT_RETURN_URL', async () => {
-      client.createPayment.mockResolvedValue(moneiPayment());
+      client.payments.create.mockResolvedValue(moneiPayment());
       const create = () => service.createPayment({ data: { paymentMethod: { type: 'bizum' as never } } });
 
       await create();
-      expect(client.createPayment.mock.calls[0][0].completeUrl).toBe('https://shop.example.com/return');
+      expect(client.payments.create.mock.calls[0][0].completeUrl).toBe('https://shop.example.com/return');
 
       vi.spyOn(FastifyContext, 'getMerchantReturnUrlFromContext').mockReturnValue('https://shop.example.com/session');
       await create();
-      expect(client.createPayment.mock.calls[1][0].completeUrl).toBe('https://shop.example.com/session');
+      expect(client.payments.create.mock.calls[1][0].completeUrl).toBe('https://shop.example.com/session');
     });
 
     test('card with MONEI.js token: forwards the token and records a successful Charge', async () => {
-      client.createPayment.mockResolvedValue(moneiPayment({ status: 'SUCCEEDED', nextAction: { type: 'COMPLETE' } }));
+      client.payments.create.mockResolvedValue(moneiPayment({ status: 'SUCCEEDED', nextAction: { type: 'COMPLETE' } }));
 
       const res = await service.createPayment({
         data: { paymentMethod: { type: 'card' as never, paymentToken: 'tok_1', sessionId: 'sess_1' } },
       });
 
-      expect(client.createPayment.mock.calls[0][0]).toMatchObject({ paymentToken: 'tok_1', sessionId: 'sess_1' });
+      expect(client.payments.create.mock.calls[0][0]).toMatchObject({ paymentToken: 'tok_1', sessionId: 'sess_1' });
       expect(updateCtPayment).toHaveBeenCalledWith(
         expect.objectContaining({ transaction: expect.objectContaining({ type: 'Charge', state: 'Success' }) }),
       );
@@ -164,42 +169,42 @@ describe('MoneiPaymentService', () => {
 
     test('MONEI_TRANSACTION_TYPE=AUTH authorizes cards and Bizum, and records an Authorization', async () => {
       Config.config.moneiTransactionType = 'AUTH';
-      client.createPayment.mockResolvedValue(moneiPayment({ status: 'AUTHORIZED', transactionType: 'AUTH' }));
+      client.payments.create.mockResolvedValue(moneiPayment({ status: 'AUTHORIZED', transactionType: 'AUTH' }));
 
       await service.createPayment({ data: { paymentMethod: { type: 'card' as never } } });
-      expect(client.createPayment.mock.calls[0][0].transactionType).toBe('AUTH');
+      expect(client.payments.create.mock.calls[0][0].transactionType).toBe('AUTH');
       expect(updateCtPayment).toHaveBeenLastCalledWith(
         expect.objectContaining({ transaction: expect.objectContaining({ type: 'Authorization', state: 'Success' }) }),
       );
 
       await service.createPayment({ data: { paymentMethod: { type: 'bizum' as never } } });
-      expect(client.createPayment.mock.calls[1][0].transactionType).toBe('AUTH');
+      expect(client.payments.create.mock.calls[1][0].transactionType).toBe('AUTH');
     });
 
     test('SEPA Direct Debit is always a SALE, because MONEI cannot authorize it', async () => {
       Config.config.moneiTransactionType = 'AUTH';
-      Config.config.moneiPaymentMethodsEnabled = 'sepaDirectDebit';
-      client.createPayment.mockResolvedValue(moneiPayment());
+      Config.config.moneiMethods = new Map([['sepaDirectDebit', 'onsite']]);
+      client.payments.create.mockResolvedValue(moneiPayment());
       await service.createPayment({ data: { paymentMethod: { type: 'sepaDirectDebit' as never } } });
-      expect(client.createPayment.mock.calls[0][0].transactionType).toBe('SALE');
+      expect(client.payments.create.mock.calls[0][0].transactionType).toBe('SALE');
     });
 
     test('SEPA Direct Debit is sent to MONEI as `sepa`', async () => {
-      Config.config.moneiPaymentMethodsEnabled = 'sepaDirectDebit';
-      client.createPayment.mockResolvedValue(moneiPayment());
+      Config.config.moneiMethods = new Map([['sepaDirectDebit', 'onsite']]);
+      client.payments.create.mockResolvedValue(moneiPayment());
       await service.createPayment({ data: { paymentMethod: { type: 'sepaDirectDebit' as never } } });
-      expect(client.createPayment.mock.calls[0][0].allowedPaymentMethods).toEqual(['sepa']);
+      expect(client.payments.create.mock.calls[0][0].allowedPaymentMethods).toEqual(['sepa']);
     });
 
     test('rejects a method that is not enabled on the connector', async () => {
       await expect(
         service.createPayment({ data: { paymentMethod: { type: 'sepaDirectDebit' as never } } }),
       ).rejects.toThrow(/paymentMethod.type/);
-      expect(client.createPayment).not.toHaveBeenCalled();
+      expect(client.payments.create).not.toHaveBeenCalled();
     });
 
     test('when MONEI rejects the request, the CT Payment gets a Failure transaction and the error propagates', async () => {
-      client.createPayment.mockRejectedValue(new Error('boom'));
+      client.payments.create.mockRejectedValue(new Error('boom'));
       await expect(service.createPayment({ data: { paymentMethod: { type: 'card' as never } } })).rejects.toThrow(
         'boom',
       );
@@ -211,13 +216,15 @@ describe('MoneiPaymentService', () => {
 
   describe('modifications', () => {
     test('capture calls MONEI then records a Charge/Success', async () => {
-      client.capturePayment.mockResolvedValue(moneiPayment({ status: 'SUCCEEDED' }));
+      client.payments.capture.mockResolvedValue(moneiPayment({ status: 'SUCCEEDED' }));
       const res = await service.capturePayment({
         payment: mockGetPaymentResult,
         amount: { centAmount: 1000, currencyCode: 'GBP' },
         merchantReference: 'ref',
       });
-      expect(client.capturePayment).toHaveBeenCalledWith(mockGetPaymentResult.interfaceId as string, { amount: 1000 });
+      expect(client.payments.capture).toHaveBeenCalledWith(mockGetPaymentResult.interfaceId as string, {
+        amount: 1000,
+      });
       expect(updateCtPayment).toHaveBeenCalledWith(
         expect.objectContaining({ transaction: expect.objectContaining({ type: 'Charge', state: 'Success' }) }),
       );
@@ -225,7 +232,7 @@ describe('MoneiPaymentService', () => {
     });
 
     test('refund failure at MONEI is recorded as a Refund/Failure and reported as rejected', async () => {
-      client.refundPayment.mockRejectedValue(new Error('cannot refund'));
+      client.payments.refund.mockRejectedValue(new Error('cannot refund'));
       const res = await service.refundPayment({
         payment: mockGetPaymentResult,
         amount: { centAmount: 500, currencyCode: 'GBP' },
@@ -238,7 +245,7 @@ describe('MoneiPaymentService', () => {
     });
 
     test('capture that MONEI answers with FAILED is recorded as Charge/Failure and rejected', async () => {
-      client.capturePayment.mockResolvedValue(moneiPayment({ status: 'FAILED' }));
+      client.payments.capture.mockResolvedValue(moneiPayment({ status: 'FAILED' }));
       const res = await service.capturePayment({
         payment: mockGetPaymentResult,
         amount: { centAmount: 1000, currencyCode: 'GBP' },
@@ -251,7 +258,7 @@ describe('MoneiPaymentService', () => {
     });
 
     test('refund still in progress at MONEI is recorded as Refund/Pending and reported as received', async () => {
-      client.refundPayment.mockResolvedValue(moneiPayment({ status: 'SUCCEEDED' }));
+      client.payments.refund.mockResolvedValue(moneiPayment({ status: 'SUCCEEDED' }));
       const res = await service.refundPayment({
         payment: mockGetPaymentResult,
         amount: { centAmount: 500, currencyCode: 'GBP' },
@@ -265,7 +272,7 @@ describe('MoneiPaymentService', () => {
 
     test('a commercetools write error after a successful MONEI refund propagates instead of reporting a rejection', async () => {
       // MONEI already refunded; a "rejected" answer would invite a second refund.
-      client.refundPayment.mockResolvedValue(moneiPayment({ status: 'REFUNDED' }));
+      client.payments.refund.mockResolvedValue(moneiPayment({ status: 'REFUNDED' }));
       updateCtPayment.mockRejectedValue(new Error('ct down'));
       await expect(
         service.refundPayment({
@@ -281,9 +288,9 @@ describe('MoneiPaymentService', () => {
     });
 
     test('cancel releases the authorization', async () => {
-      client.cancelPayment.mockResolvedValue(moneiPayment({ status: 'CANCELED' }));
+      client.payments.cancel.mockResolvedValue(moneiPayment({ status: 'CANCELED' }));
       const res = await service.cancelPayment({ payment: mockGetPaymentResult });
-      expect(client.cancelPayment).toHaveBeenCalledWith(mockGetPaymentResult.interfaceId as string);
+      expect(client.payments.cancel).toHaveBeenCalledWith(mockGetPaymentResult.interfaceId, {});
       expect(updateCtPayment).toHaveBeenCalledWith(
         expect.objectContaining({
           transaction: expect.objectContaining({ type: 'CancelAuthorization', state: 'Success' }),
@@ -400,7 +407,7 @@ describe('MoneiPaymentService', () => {
     test('syncs a payment attached to the session cart', async () => {
       vi.spyOn(paymentSDK.ctCartService, 'getCart').mockResolvedValue(cartWith(mockGetPaymentResult.id));
       vi.spyOn(paymentSDK.ctPaymentService, 'getPayment').mockResolvedValue(mockGetPaymentResult);
-      client.getPayment.mockResolvedValue(moneiPayment({ id: 'mp_1', status: 'SUCCEEDED' }));
+      client.payments.get.mockResolvedValue(moneiPayment({ id: 'mp_1', status: 'SUCCEEDED' }));
       await expect(service.getPaymentStatus(mockGetPaymentResult.id)).resolves.toEqual({
         moneiPaymentId: 'mp_1',
         status: 'SUCCEEDED',
@@ -413,7 +420,7 @@ describe('MoneiPaymentService', () => {
       const getCtPayment = vi.spyOn(paymentSDK.ctPaymentService, 'getPayment');
       await expect(service.getPaymentStatus(mockGetPaymentResult.id)).rejects.toThrow();
       expect(getCtPayment).not.toHaveBeenCalled();
-      expect(client.getPayment).not.toHaveBeenCalled();
+      expect(client.payments.get).not.toHaveBeenCalled();
     });
   });
 
@@ -432,14 +439,43 @@ describe('MoneiPaymentService', () => {
   });
 
   describe('operations', () => {
+    test('reports a configured key as DOWN when MONEI refuses it with 401', async () => {
+      const project = Config.config.projectKey;
+      vi.spyOn(paymentSDK.ctAuthorizationService, 'getAccessToken').mockResolvedValue({
+        access_token: 'test-token',
+        token_type: 'Bearer',
+        expires_in: 300,
+        scope: ['manage_orders', 'manage_payments', 'view_sessions', 'introspect_oauth_tokens']
+          .map((scope) => `${scope}:${project}`)
+          .join(' '),
+      });
+      client.paymentMethods.getAllowed.mockRejectedValue(
+        new ApiException({
+          status: 'ERROR',
+          statusCode: 401,
+          message: 'Unauthorized',
+          requestId: '',
+          requestTime: '',
+        }),
+      );
+
+      await expect(service.status()).resolves.toMatchObject({
+        status: 'Partially Available',
+        checks: [
+          { name: 'commercetools permissions', status: 'UP' },
+          { name: 'MONEI API', status: 'DOWN', details: { statusCode: 401 } },
+        ],
+      });
+    });
+
     test('config exposes the account id and environment, never the API key', async () => {
       vi.spyOn(paymentSDK.ctCartService, 'getCart').mockResolvedValue(mockGetCartResult());
       const cfg = await service.config();
-      expect(cfg).toMatchObject({ clientKey: 'acc_123', environment: 'test' });
+      expect(cfg).toMatchObject({ clientKey: originalConfig.moneiAccountId, environment: 'test' });
       expect(JSON.stringify(cfg)).not.toContain('pk_test_key');
     });
 
-    test('supported components follow MONEI_PAYMENT_METHODS_ENABLED', async () => {
+    test('supported components follow MONEI_METHODS', async () => {
       const components = await service.getSupportedPaymentComponents();
       expect(components.components.map((c) => c.type)).toEqual(['bizum', 'card', 'applePay']);
       expect(components.dropins).toEqual([{ type: 'embedded' }]);

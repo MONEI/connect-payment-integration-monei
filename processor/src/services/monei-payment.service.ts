@@ -10,6 +10,12 @@ import {
   TransactionType,
 } from '@commercetools/connect-payments-sdk';
 import { Payment } from '@commercetools/platform-sdk';
+import {
+  ApiException,
+  Monei,
+  CreatePaymentRequest as MoneiCreatePaymentRequest,
+  PaymentStatus,
+} from '@monei-js/node-sdk';
 import packageJSON from '../../package.json';
 import { getConfig, getEnabledPaymentMethods } from '../config/config';
 import { getStoredPaymentMethodsConfig } from '../config/stored-payment-methods.config';
@@ -23,14 +29,7 @@ import {
   getMerchantReturnUrlFromContext,
 } from '../libs/fastify/context/context';
 import { log } from '../libs/logger';
-import { getMoneiClient, MoneiClient } from '../libs/monei/client';
-import {
-  MoneiApiError,
-  MoneiCreatePaymentRequest,
-  MoneiPayment,
-  MoneiPaymentMethodType,
-  MoneiPaymentStatus,
-} from '../libs/monei/types';
+import { getMoneiClient } from '../libs/monei';
 import { appLogger, paymentSDK } from '../payment-sdk';
 import { AbstractPaymentService } from './abstract-payment.service';
 import {
@@ -42,7 +41,7 @@ import {
   ReversePaymentRequest,
   StatusResponse,
 } from './types/operation.type';
-import { CreatePaymentRequest, MoneiPaymentServiceOptions } from './types/monei-payment.type';
+import { CreatePaymentRequest, MoneiPayment, MoneiPaymentServiceOptions } from './types/monei-payment.type';
 
 export const MONEI_PAYMENT_INTERFACE = 'monei';
 
@@ -98,11 +97,11 @@ export function mapMoneiStatusToTransaction(
 }
 
 /** MONEI names SEPA Direct Debit `sepa`; every other connector method name matches MONEI's. */
-const toMoneiPaymentMethod = (type: PaymentMethodType): MoneiPaymentMethodType =>
+const toMoneiPaymentMethod = (type: PaymentMethodType): string =>
   type === PaymentMethodType.SEPA_DIRECT_DEBIT ? 'sepa' : type;
 
 export class MoneiPaymentService extends AbstractPaymentService {
-  private readonly moneiClient: MoneiClient;
+  private readonly moneiClient: Monei;
 
   constructor(opts: MoneiPaymentServiceOptions) {
     super(opts.ctCartService, opts.ctPaymentService, opts.ctPaymentMethodService, opts.ctRecurringPaymentJobService);
@@ -117,7 +116,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
     const config = getConfig();
     return {
       clientKey: config.moneiAccountId,
-      environment: config.moneiEnvironment,
+      environment: config.moneiMode,
       storedPaymentMethodsConfig: {
         isEnabled: await this.isStoredPaymentMethodsEnabled(),
       },
@@ -125,41 +124,39 @@ export class MoneiPaymentService extends AbstractPaymentService {
   }
 
   public async status(): Promise<StatusResponse> {
-    const requiredPermissions = [
-      'manage_payments',
-      'view_sessions',
-      'view_api_clients',
-      'manage_orders',
-      'introspect_oauth_tokens',
-      'manage_checkout_payment_intents',
-    ];
+    const cfg = getConfig();
+    const requiredPermissions = ['manage_orders', 'manage_payments', 'view_sessions', 'introspect_oauth_tokens'];
+    if (cfg.storedPaymentMethodsEnabled) requiredPermissions.push('manage_recurring_payment_jobs');
 
     const handler = await statusHandler({
-      timeout: getConfig().healthCheckTimeout,
+      timeout: cfg.healthCheckTimeout,
       log: appLogger,
       checks: [
         healthCheckCommercetoolsPermissions({
           requiredPermissions,
           ctAuthorizationService: paymentSDK.ctAuthorizationService,
-          projectKey: getConfig().projectKey,
+          projectKey: cfg.projectKey,
         }),
         async () => {
-          const cfg = getConfig();
-          const missing = ['moneiApiKey', 'moneiAccountId'].filter((k) => !(cfg as Record<string, unknown>)[k]);
-          if (missing.length) {
+          const name = 'MONEI API';
+          try {
+            await this.moneiClient.paymentMethods.getAllowed();
+          } catch (error) {
+            const statusCode = error instanceof ApiException ? error.statusCode : undefined;
+            const refused = statusCode === 401 || statusCode === 403;
             return {
-              name: 'MONEI API',
+              name,
               status: 'DOWN',
-              message: `Missing configuration: ${missing.join(', ')}`,
-              details: {},
+              message: refused ? 'MONEI refused MONEI_API_KEY.' : 'MONEI key check failed.',
+              details: { statusCode },
             };
           }
           return {
-            name: 'MONEI API',
+            name,
             status: 'UP',
-            message: 'MONEI credentials configured',
+            message: 'MONEI accepted the API key.',
             details: {
-              environment: cfg.moneiEnvironment,
+              environment: cfg.moneiMode,
               paymentMethods: getEnabledPaymentMethods(),
             },
           };
@@ -188,21 +185,21 @@ export class MoneiPaymentService extends AbstractPaymentService {
   public async capturePayment(request: CapturePaymentRequest): Promise<PaymentProviderModificationResponse> {
     const moneiId = this.requireInterfaceId(request.payment);
     return this.modify(request.payment, 'Charge', request.amount, ['SUCCEEDED'], () =>
-      this.moneiClient.capturePayment(moneiId, { amount: request.amount.centAmount }),
+      this.moneiClient.payments.capture(moneiId, { amount: request.amount.centAmount }),
     );
   }
 
   public async cancelPayment(request: CancelPaymentRequest): Promise<PaymentProviderModificationResponse> {
     const moneiId = this.requireInterfaceId(request.payment);
     return this.modify(request.payment, 'CancelAuthorization', request.payment.amountPlanned, ['CANCELED'], () =>
-      this.moneiClient.cancelPayment(moneiId),
+      this.moneiClient.payments.cancel(moneiId, {}),
     );
   }
 
   public async refundPayment(request: RefundPaymentRequest): Promise<PaymentProviderModificationResponse> {
     const moneiId = this.requireInterfaceId(request.payment);
     return this.modify(request.payment, 'Refund', request.amount, ['REFUNDED', 'PARTIALLY_REFUNDED'], () =>
-      this.moneiClient.refundPayment(moneiId, { amount: request.amount.centAmount }),
+      this.moneiClient.payments.refund(moneiId, { amount: request.amount.centAmount }),
     );
   }
 
@@ -284,7 +281,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
 
     let moneiPayment: MoneiPayment;
     try {
-      moneiPayment = await this.moneiClient.createPayment(moneiRequest, ctPayment.id);
+      moneiPayment = await this.moneiClient.payments.create(moneiRequest);
     } catch (e) {
       // The CT Payment exists; leave a Failure transaction so Checkout can show it and the shopper can retry.
       await this.ctPaymentService.updatePayment({
@@ -352,7 +349,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
     }
     const ctPayment = await this.ctPaymentService.getPayment({ id: ctPaymentId });
     const moneiId = this.requireInterfaceId(ctPayment);
-    const moneiPayment = await this.moneiClient.getPayment(moneiId);
+    const moneiPayment = await this.moneiClient.payments.get(moneiId);
     await this.applyMoneiPayment(moneiPayment, ctPayment);
     return { moneiPaymentId: moneiPayment.id, status: moneiPayment.status };
   }
@@ -559,7 +556,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
     payment: Payment,
     type: TransactionType,
     amount: { centAmount: number; currencyCode: string },
-    approvedStatuses: MoneiPaymentStatus[],
+    approvedStatuses: PaymentStatus[],
     call: () => Promise<MoneiPayment>,
   ): Promise<PaymentProviderModificationResponse> {
     let result: MoneiPayment;
@@ -602,9 +599,9 @@ export class MoneiPaymentService extends AbstractPaymentService {
   }
 
   private toConnectError(e: unknown, fallback: string): Error {
-    if (e instanceof MoneiApiError) {
+    if (e instanceof ApiException) {
       return new ErrorGeneral(e.message || fallback, {
-        privateFields: { moneiStatus: e.status, moneiBody: e.body },
+        privateFields: { moneiStatus: e.statusCode, moneiRequestId: e.requestId },
       });
     }
     return e instanceof Error ? e : new ErrorGeneral(fallback);

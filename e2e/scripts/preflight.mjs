@@ -28,8 +28,8 @@ await run(async () => {
       cancellationReason: 'requested_by_customer',
     },
   );
-  if (!/^[a-zA-Z0-9_-]+$/.test(payment.accountId ?? ''))
-    throw new Error('MONEI account probe returned no valid account ID.');
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payment.accountId ?? ''))
+    throw new Error('MONEI account probe did not return a UUID for MONEI_ACCOUNT_ID.');
   mask(payment.accountId);
   writeGenerated('runtime.env', `MONEI_ACCOUNT_ID=${payment.accountId}\n`);
 

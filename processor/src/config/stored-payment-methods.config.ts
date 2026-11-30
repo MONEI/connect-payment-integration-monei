@@ -5,26 +5,19 @@ export type StoredPaymentMethodsConfig = {
   enabled: boolean; // indicates if tokenization feature is enabled
   config: {
     paymentInterface: string; // paymentInterface to set
-    interfaceAccount?: string; // optional interfaceAccount to set
+    interfaceAccount: string;
     allowedPaymentMethods: PaymentMethodType[];
   };
 };
 
-let storedPaymentMethodsConfigValidated: StoredPaymentMethodsConfig;
-
 export const getStoredPaymentMethodsConfig = (): StoredPaymentMethodsConfig => {
-  if (storedPaymentMethodsConfigValidated) {
-    return storedPaymentMethodsConfigValidated;
-  }
-
-  storedPaymentMethodsConfigValidated = {
-    enabled: getConfig().storedPaymentMethodsEnabled === 'true',
+  const config = getConfig();
+  return {
+    enabled: config.storedPaymentMethodsEnabled,
     config: {
-      paymentInterface: getConfig().storedPaymentMethodsPaymentInterface,
-      interfaceAccount: getConfig().storedPaymentMethodsInterfaceAccount,
+      paymentInterface: config.storedPaymentMethodsPaymentInterface,
+      interfaceAccount: `${config.moneiAccountId}:${config.moneiMode}`,
       allowedPaymentMethods: [PaymentMethodType.CARD],
     },
   };
-
-  return storedPaymentMethodsConfigValidated;
 };

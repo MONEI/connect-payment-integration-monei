@@ -11,7 +11,6 @@ x-processor-environment: &processor-environment
   CTP_JWKS_URL: http://jwt-mock:9002/jwt/.well-known/jwks.json
   CTP_JWT_ISSUER: https://issuer.com
   MONEI_API_KEY: ${MONEI_TEST_PK_KEY:-}
-  MONEI_ENVIRONMENT: test
   LOGGER_LEVEL: silent
 
 x-processor: &processor
@@ -34,7 +33,7 @@ services:
       <<: *processor-environment
       CONNECT_SERVICE_URL: ${E2E_TUNNEL_URL:-}/sale
       MONEI_TRANSACTION_TYPE: SALE
-      MONEI_PAYMENT_METHODS_ENABLED: card,bizum,paypal,applePay,googlePay
+      MONEI_METHODS: card:onsite,bizum:onsite,paypal:onsite,applePay:onsite,googlePay:onsite
       STORED_PAYMENT_METHODS_ENABLED: 'true'
     ports: ['127.0.0.1:18380:8080']
 
@@ -45,7 +44,7 @@ services:
       <<: *processor-environment
       CONNECT_SERVICE_URL: ${E2E_TUNNEL_URL:-}/auth
       MONEI_TRANSACTION_TYPE: AUTH
-      MONEI_PAYMENT_METHODS_ENABLED: card,paypal
+      MONEI_METHODS: card:onsite,paypal:onsite
       STORED_PAYMENT_METHODS_ENABLED: 'false'
     ports: ['127.0.0.1:18381:8080']
 

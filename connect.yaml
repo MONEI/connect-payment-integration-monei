@@ -13,7 +13,7 @@ deployAs:
           description: commercetools project key
           required: true
         - key: CTP_CLIENT_ID
-          description: commercetools client ID with manage_payments, manage_orders, view_sessions, view_api_clients, manage_checkout_payment_intents and introspect_oauth_tokens scopes
+          description: commercetools client ID with manage_orders, manage_payments, view_sessions and introspect_oauth_tokens scopes. Stored payment methods also require manage_recurring_payment_jobs.
           required: true
         - key: CTP_AUTH_URL
           description: commercetools Auth URL
@@ -40,40 +40,32 @@ deployAs:
           required: true
           default: https://mc-api.europe-west1.gcp.commercetools.com
         - key: MONEI_ACCOUNT_ID
-          description: MONEI merchant account ID
+          description: MONEI merchant account ID (UUID)
           required: true
-        - key: MONEI_ENVIRONMENT
-          description: MONEI environment (test or live)
-          required: true
-          default: test
-        - key: MONEI_PAYMENT_METHODS_ENABLED
-          description: 'Comma-separated list of enabled payment methods. Available: bizum,card,applePay,googlePay,sepaDirectDebit'
+        - key: MONEI_METHODS
+          description: 'Comma-separated method:mode pairs. Methods are card, bizum, paypal, applePay, googlePay, mbway and multibanco. Use onsite or hosted. MB WAY and Multibanco require hosted.'
           required: false
-          default: bizum,card,applePay,googlePay
+          default: card:onsite,bizum:onsite,paypal:onsite,applePay:onsite,googlePay:onsite
         - key: MONEI_TRANSACTION_TYPE
-          description: 'SALE (default) charges at once. AUTH only authorizes cards, Bizum, Apple Pay and Google Pay; capture later through the payment intents API. SEPA Direct Debit is always SALE.'
+          description: 'SALE charges at once. AUTH authorizes card, PayPal, Apple Pay and Google Pay for later capture. Bizum, MB WAY, Multibanco and recurring charges use SALE.'
           required: false
           default: SALE
         - key: MERCHANT_RETURN_URL
           description: Fallback URL the shopper returns to after a redirect (Bizum, 3DS challenge) when neither the enabler nor the commercetools session provides one
           required: false
-        - key: MONEI_WEBHOOK_TOLERANCE_SECONDS
-          description: Maximum age in seconds accepted for the timestamp in MONEI-Signature. 0 (default) disables the check, matching MONEI's official SDKs.
-          required: false
-          default: "0"
         - key: STORED_PAYMENT_METHODS_ENABLED
-          description: If set to "true" then the stored payment methods feature is enabled. Default value is "false".
+          description: Enables storing cards and processing recurring carts when set to "true". Defaults to "false".
           required: false
         - key: STORED_PAYMENT_METHODS_PAYMENT_INTERFACE
           description: The payment method payment interface value used in the commercetools payment methods. Default value is "monei".
-          required: false
-        - key: STORED_PAYMENT_METHODS_INTERFACE_ACCOUNT
-          description: The payment method interface account value used in the commercetools payment methods.
           required: false
       securedConfiguration:
         - key: CTP_CLIENT_SECRET
           description: commercetools client secret
           required: true
         - key: MONEI_API_KEY
-          description: MONEI API key for authenticating requests to MONEI platform
+          description: MONEI API key. Use a key starting with pk_test_, pk_live_, mk_test_ or mk_live_. The key determines the mode.
           required: true
+        - key: MONEI_SIGNING_SECRET
+          description: Comma-separated mksec_ signing secrets for callbacks. Required for mk_ keys. Keep the previous secret in the list during rotation.
+          required: false
