@@ -50,4 +50,24 @@ describe("component lifecycle", () => {
     expect(cards[0].destroy).toHaveBeenCalledTimes(1);
     expect(cards[1].destroy).not.toHaveBeenCalled();
   });
+
+  // Bug: a remount kept `complete` from the earlier card fields, so empty new fields passed validation.
+  test("a remounted card is not valid until its new fields are complete", async () => {
+    document.body.innerHTML = '<div id="target"></div>';
+    let onChange: ((event: { complete?: boolean }) => void) | undefined;
+    const monei = {
+      CardInput: vi.fn((options: { onChange: (event: { complete?: boolean }) => void }) => {
+        onChange = options.onChange;
+        return { render: vi.fn(), destroy: vi.fn(), submit: vi.fn() };
+      }),
+    };
+    const card = new CardBuilder({ monei } as unknown as BaseOptions).build({});
+
+    await card.mount("#target");
+    onChange?.({ complete: true });
+    expect(await card.isValid?.()).toBe(true);
+
+    await card.mount("#target");
+    expect(await card.isValid?.()).toBe(false);
+  });
 });

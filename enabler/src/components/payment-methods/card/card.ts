@@ -28,6 +28,9 @@ export class Card extends BaseComponent {
   }
 
   async mount(selector: string): Promise<void> {
+    // A remount starts with empty card fields, so the earlier validation state must not carry over.
+    this.complete = false;
+    this.lastError = undefined;
     const wrapper = this.mountWrapper(
       selector,
       `<div id="monei-card-input"></div>
