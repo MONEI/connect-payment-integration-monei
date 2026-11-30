@@ -43,8 +43,13 @@ echo 'Processor post-deploy hook completed.'
 compose up -d jwt-mock processor-sale processor-auth callbacks enabler
 
 callback_ready() {
-  local response
-  response="$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{}' "$1")"
+  local response status=0
+  local args=(-s --max-time 5 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{}')
+  response="$(curl "${args[@]}" "$1")" || status=$?
+  # Some local resolvers filter the quick-tunnel hostname. Retry the lookup over HTTPS.
+  if (( status == 6 )); then
+    response="$(curl "${args[@]}" --doh-url https://cloudflare-dns.com/dns-query "$1")" || return 1
+  fi
   [[ "$response" == 401 ]]
 }
 wait_for 90 'the SALE callback route through the tunnel' callback_ready "$tunnel_url/sale/webhooks/monei"

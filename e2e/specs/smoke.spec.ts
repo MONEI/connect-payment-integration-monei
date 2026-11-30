@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { commercetools, readGenerated } from '../scripts/api.mjs';
+import { cardFrame, openCheckout } from '../utils/checkout';
 
 const issuer = 'https://issuer.com';
 
@@ -33,15 +34,8 @@ test('a seeded commercetools Session loads the real MONEI card input', async ({
   page,
 }, testInfo) => {
   const fixture = JSON.parse(readGenerated('fixtures.json'))[testInfo.project.name];
-  const processorUrl = testInfo.project.metadata.processorUrl;
-  const query = new URLSearchParams({ sessionId: fixture.sessionId, processorUrl });
-  const [configResponse] = await Promise.all([
-    page.waitForResponse(`${processorUrl}/operations/config`),
-    page.goto(`/?${query}`),
-  ]);
-  expect(configResponse.status(), 'The processor reads the real commercetools Session').toBe(200);
-  const cardFrame = page.locator('#monei-card-input iframe[title="monei_card_input"]');
-  await expect(cardFrame.contentFrame().getByTestId('card-number-input')).toBeEditable();
+  await openCheckout(page, fixture);
+  await expect(cardFrame(page).getByTestId('card-number-input')).toBeEditable();
 
   const ct = await commercetools();
   const cart = await ct.platform('Read smoke cart', `/carts/${fixture.cartId}`);

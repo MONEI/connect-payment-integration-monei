@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import {
   commercetools,
   generatedDir,
+  HttpError,
   ifPresent,
   monei,
   profiles,
@@ -21,14 +22,33 @@ await run(async () => {
       ct.platform(`Delete test ${label}`, `${path}?version=${resource.version}`, 'DELETE'),
     );
 
-  const carts = await Promise.all(
-    Object.keys(profiles).map((profile) => get(`/carts/key=${prefix}-${profile}`)),
-  );
   const customer = await get(`/customers/key=${prefix}`);
+  const anonymous = `anonymousId=${JSON.stringify(`${prefix}-auth`)}`;
+  async function findFixtures(type, customerPredicate) {
+    const where = customer ? `${anonymous} or ${customerPredicate}` : anonymous;
+    const resources = [];
+    for (let offset = 0; ; offset += 100) {
+      const query = new URLSearchParams({
+        where,
+        limit: '100',
+        offset: String(offset),
+        sort: 'id asc',
+      });
+      const { results } = await ct.platform(`Find E2E ${type}`, `/${type}?${query}`);
+      resources.push(...results);
+      if (results.length < 100) return resources;
+    }
+  }
+  const [allCarts, payments] = await Promise.all([
+    findFixtures('carts', `customerId=${JSON.stringify(customer?.id)}`),
+    findFixtures('payments', `customer(id=${JSON.stringify(customer?.id)})`),
+  ]);
+  const carts = allCarts.filter((cart) => cart.key?.startsWith(`${prefix}-`));
   // Match exact run-owned keys. Never delete an entire monei-* container on a shared project.
   const keys = [prefix, ...Object.keys(profiles).map((profile) => `${prefix}-${profile}`)];
   if (customer) keys.push(customer.id);
-  for (const cart of carts.filter(Boolean)) keys.push(cart.id, `cart-${cart.id}`);
+  for (const cart of carts) keys.push(cart.id, `cart-${cart.id}`);
+  for (const { id } of payments) keys.push(`payment-${id}`);
 
   const objects = [];
   const where = `key in (${keys.map((key) => JSON.stringify(key)).join(',')})`;
@@ -59,6 +79,25 @@ await run(async () => {
     if (!account) throw new Error('Cannot identify the sandbox account for customer cleanup.');
     moneiIds.add(mapping.value[`${account}:test`]);
   }
+
+  // Close open sandbox payments before deleting their CT references and customers.
+  for (const payment of payments) {
+    if (!payment.interfaceId || payment.paymentMethodInfo?.paymentInterface !== 'monei') continue;
+    const profile = payment.anonymousId === `${prefix}-auth` ? 'auth' : 'sale';
+    const path = `/payments/${encodeURIComponent(payment.interfaceId)}`;
+    const remote = await ifPresent(() => monei('Read MONEI test payment', path, 'GET', undefined, profile));
+    if (!remote || !['AUTHORIZED', 'PENDING', 'PENDING_PROCESSING'].includes(remote.status)) continue;
+    try {
+      await ifPresent(() =>
+        monei('Cancel MONEI test payment', `${path}/cancel`, 'POST', {
+          cancellationReason: 'requested_by_customer',
+        }, profile),
+      );
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status !== 400) throw error;
+      console.warn(`MONEI refused to cancel a ${remote.status} test payment (HTTP 400). Skipping cancellation.`);
+    }
+  }
   for (const id of [...moneiIds].filter(Boolean)) {
     await ifPresent(() =>
       monei('Delete MONEI test customer', `/customers/${encodeURIComponent(id)}`, 'DELETE'),
@@ -68,7 +107,8 @@ await run(async () => {
   for (const object of objects) {
     await remove('Custom Object', `/custom-objects/${object.container}/${object.key}`, object);
   }
-  for (const cart of carts.filter(Boolean)) await remove('cart', `/carts/${cart.id}`, cart);
+  for (const cart of carts) await remove('cart', `/carts/${cart.id}`, cart);
+  for (const payment of payments) await remove('payment', `/payments/${payment.id}`, payment);
   if (customer) await remove('customer', `/customers/${customer.id}`, customer);
 
   let product = await get(`/products/key=${prefix}`);

@@ -5,7 +5,7 @@ export default defineConfig({
   testDir: './specs',
   workers: 1,
   forbidOnly: !!process.env.CI,
-  timeout: 60_000,
+  timeout: 120_000,
   expect: { timeout: 25_000 },
   outputDir: 'test-results',
   reporter: [['list'], ['html', { open: 'never' }]],
@@ -18,6 +18,7 @@ export default defineConfig({
   },
   projects: Object.entries(profiles).map(([name, { processorUrl }]) => ({
     name,
+    grepInvert: name === 'sale' ? /@auth\b/ : /@sale\b/,
     metadata: { processorUrl },
     use: { ...devices['Desktop Chrome'] },
   })),

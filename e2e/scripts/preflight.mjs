@@ -1,4 +1,12 @@
-import { mask, monei, run, runId, validateEnvironment, writeGenerated } from './api.mjs';
+import {
+  hasV2Credentials,
+  mask,
+  monei,
+  run,
+  runId,
+  validateEnvironment,
+  writeGenerated,
+} from './api.mjs';
 
 await run(async () => {
   validateEnvironment();
@@ -28,10 +36,19 @@ await run(async () => {
       cancellationReason: 'requested_by_customer',
     },
   );
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payment.accountId ?? ''))
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payment.accountId ?? '')
+  )
     throw new Error('MONEI account probe did not return a UUID for MONEI_ACCOUNT_ID.');
   mask(payment.accountId);
-  writeGenerated('runtime.env', `MONEI_ACCOUNT_ID=${payment.accountId}\n`);
+  const runtime = [`MONEI_ACCOUNT_ID=${payment.accountId}`];
+  if (hasV2Credentials()) {
+    runtime.push(
+      `E2E_SALE_API_KEY=${process.env.MONEI_TEST_MK_KEY}`,
+      `E2E_SALE_SIGNING_SECRET=${process.env.MONEI_TEST_SIGNING_SECRET}`,
+    );
+  }
+  writeGenerated('runtime.env', runtime.join('\n') + '\n');
 
   const optional = {
     mbway: paymentMethods.includes('mbway'),

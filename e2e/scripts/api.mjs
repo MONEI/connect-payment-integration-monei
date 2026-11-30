@@ -26,6 +26,16 @@ export function validateEnvironment() {
     mask(process.env[name]);
   }
   testKey();
+  if (hasV2Credentials()) {
+    if (!process.env.MONEI_TEST_MK_KEY.startsWith('mk_test_'))
+      throw new Error('MONEI_TEST_MK_KEY must be a mk_test_ key.');
+    mask(process.env.MONEI_TEST_MK_KEY);
+    mask(process.env.MONEI_TEST_SIGNING_SECRET);
+  }
+}
+
+export function hasV2Credentials() {
+  return Boolean(process.env.MONEI_TEST_MK_KEY && process.env.MONEI_TEST_SIGNING_SECRET);
 }
 
 function testKey() {
@@ -96,9 +106,10 @@ function request(operation, url, { authorization, method = 'GET', body }) {
   return jsonRequest(operation, url, { method, headers, body: JSON.stringify(body) });
 }
 
-export function monei(operation, path, method = 'GET', body) {
+export function monei(operation, path, method = 'GET', body, profile = 'auth') {
   return request(operation, `https://api.monei.com/v1${path}`, {
-    authorization: testKey(),
+    authorization:
+      profile === 'sale' && hasV2Credentials() ? process.env.MONEI_TEST_MK_KEY : testKey(),
     method,
     body,
   });
@@ -130,6 +141,16 @@ export async function commercetools() {
   return {
     platform: (operation, path, method = 'GET', body) =>
       request(operation, new URL(projectPath + path, CTP_API_URL), { authorization, method, body }),
+    paymentIntent: (processorUrl, paymentId, action) =>
+      request(
+        'Modify test payment intent',
+        `${processorUrl}/operations/payment-intents/${paymentId}`,
+        {
+          authorization,
+          method: 'POST',
+          body: { actions: [action] },
+        },
+      ),
     session: (draft) =>
       request(
         'Create commercetools Session',

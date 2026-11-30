@@ -91,6 +91,7 @@
       <div class="album py-5 bg-light">
         <div class="container">
           <div id="container--external"></div>
+          <output id="payment-result" hidden></output>
 
           <div class="form-group form-check mt-3">
             <input
@@ -246,31 +247,43 @@
         }
       }
 
-      async function mountSeededCard(sessionId, processorUrl) {
+      async function mountSeededComponent(sessionId, processorUrl, type) {
+        const result = document.getElementById("payment-result");
         const enabler = new Enabler({
           processorUrl,
           sessionId,
           currencyCode: "EUR",
           countryCode: "ES",
+          locale: "en",
+          onComplete: ({ isSuccess, paymentReference }) => {
+            result.value = isSuccess ? "Payment successful" : "Payment failed";
+            result.dataset.paymentReference = paymentReference;
+            result.hidden = false;
+          },
         });
-        const builder = await enabler.createComponentBuilder("card");
-        methodsStore.set("component-card", {
+        const builder = await enabler.createComponentBuilder(type);
+        const methodId = `component-${type}`;
+        methodsStore.set(methodId, {
           category: "component",
-          type: "card",
+          type,
           builder,
-          component: await builder.build({ showPayButton: false }),
+          component: await builder.build({ showPayButton: !builder.componentHasSubmit }),
         });
-        createRadioForMethod("component-card", "component — card");
-        document.getElementById("pm-radio-component-card").checked = true;
-        await onMethodSelected("component-card");
+        createRadioForMethod(methodId, `component — ${type}`);
+        document.getElementById(`pm-radio-${methodId}`).checked = true;
+        await onMethodSelected(methodId);
       }
 
       const seededCheckout = new URLSearchParams(window.location.search);
       if (seededCheckout.has("sessionId") && seededCheckout.has("processorUrl")) {
         showSpinner();
-        mountSeededCard(seededCheckout.get("sessionId"), seededCheckout.get("processorUrl"))
+        mountSeededComponent(
+          seededCheckout.get("sessionId"),
+          seededCheckout.get("processorUrl"),
+          seededCheckout.get("method") ?? "card",
+        )
           .catch(() => {
-            containerExternal.textContent = "Could not load the card component.";
+            containerExternal.textContent = "Could not load the payment component.";
             containerExternal.setAttribute("role", "alert");
           })
           .finally(hideSpinner);
