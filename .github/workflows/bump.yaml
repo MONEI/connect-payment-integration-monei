@@ -33,10 +33,10 @@ jobs:
       - name: Install modules
         run: |
           npm ci --prefix enabler
-          npm version --prefix enabler ${{ inputs.BUMP_TYPE }}
+          npm version --prefix enabler --no-git-tag-version ${{ inputs.BUMP_TYPE }}
 
           npm ci --prefix processor
-          npm version --prefix processor ${{ inputs.BUMP_TYPE }}
+          npm version --prefix processor --no-git-tag-version ${{ inputs.BUMP_TYPE }}
 
       - name: Commit changes
         run: |
