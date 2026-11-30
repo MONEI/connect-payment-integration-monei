@@ -259,6 +259,20 @@ describe('Task 11 payment operations', () => {
     expect(statesAndAmounts('Charge')).toEqual([['Success', 60]]);
   });
 
+  // Bug: a Charge Failure left by a PENDING capture blocked recording the capture MONEI later completed.
+  test('records a capture MONEI completed after its attempt was settled as Failure', async () => {
+    payment.transactions.push(transaction('Charge', 'Failure', 60, captureId));
+    snapshot = { ...snapshot, status: 'SUCCEEDED', amount: 60 };
+
+    await expect(capture(60)).resolves.toMatchObject(rejected);
+
+    expect(captureMonei).not.toHaveBeenCalled();
+    expect(statesAndAmounts('Charge')).toEqual([
+      ['Failure', 60],
+      ['Success', 60],
+    ]);
+  });
+
   test('records an untracked MONEI capture at its actual amount and refuses the new capture', async () => {
     snapshot = { ...snapshot, status: 'SUCCEEDED', amount: 60 };
 

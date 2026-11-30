@@ -142,6 +142,11 @@ function isCaptured(status: string): boolean {
   return status === 'SUCCEEDED' || status === 'PAID_OUT';
 }
 
+/** A failed capture attempt does not count: MONEI may still have completed that capture later. */
+function hasLiveCharge(payment: Payment): boolean {
+  return payment.transactions.some(({ type, state }) => type === 'Charge' && state !== 'Failure');
+}
+
 function isApproved(status: PaymentStatus): boolean {
   return status === 'SUCCEEDED' || status === 'AUTHORIZED' || status === 'PAID_OUT';
 }
@@ -302,7 +307,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
     if (payment.transactions.some(({ type, state }) => type === 'Charge' && state === 'Success')) {
       return operationResult(id, false, 'This payment has already been captured.');
     }
-    if (isCaptured(status) && !payment.transactions.some(({ type }) => type === 'Charge')) {
+    if (isCaptured(status) && !hasLiveCharge(payment)) {
       const row = {
         type: 'Charge',
         state: 'Success',
@@ -312,7 +317,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
       const { applied } = await writeTransactions(
         payment.id,
         (current) => {
-          if (current.transactions.some(({ type }) => type === 'Charge')) return [];
+          if (hasLiveCharge(current)) return [];
           return operationTransactionActions(current, row);
         },
         operation.assertLease,
