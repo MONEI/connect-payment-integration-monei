@@ -12,7 +12,10 @@ type CustomerMapping = { version: number; value: Record<string, string> };
 function isRetryable(error: unknown) {
   const status = statusCode(error);
   return (
-    status === undefined || status < 400 || status >= 500 || [401, 403, 408, 429].includes(status)
+    status === undefined ||
+    status < 400 ||
+    status >= 500 ||
+    [401, 403, 408, 409, 429].includes(status)
   );
 }
 
@@ -54,20 +57,30 @@ export class CustomerDeletion {
         }
       }
       moneiCustomerId = mapping?.value[key];
-      if (!moneiCustomerId) return 204;
 
-      try {
-        await this.monei.customers.delete(moneiCustomerId, { timeout: requestTimeout });
-      } catch (error) {
-        if (statusCode(error) !== 404) throw error;
-        log.debug(
-          mappingDetails(key, moneiCustomerId),
-          `${logPrefix} Customer already absent at MONEI`,
-        );
+      if (moneiCustomerId) {
+        try {
+          await this.monei.customers.delete(moneiCustomerId, { timeout: requestTimeout });
+        } catch (error) {
+          const status = statusCode(error);
+          if (status === 409) {
+            log.error(
+              mappingDetails(key, moneiCustomerId),
+              `${logPrefix} MONEI refused the delete`,
+            );
+            return 204;
+          }
+          if (status !== 404) throw error;
+          log.debug(
+            mappingDetails(key, moneiCustomerId),
+            `${logPrefix} Customer already absent at MONEI`,
+          );
+        }
       }
+      // Cards can outlive a mapping that the processor forgot after a stale MONEI customer.
       // Keep the mapping until card cleanup succeeds so redelivery can finish it.
       await this.deletePaymentMethods(customerId);
-      await this.removeMapping(customerId, moneiCustomerId);
+      if (moneiCustomerId) await this.removeMapping(customerId, moneiCustomerId);
       return 204;
     } catch (error) {
       log.error(

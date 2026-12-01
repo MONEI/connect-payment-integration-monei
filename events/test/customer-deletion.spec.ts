@@ -159,6 +159,47 @@ it('deletes only the customer’s PaymentMethods for this payment interface and 
   ]);
 });
 
+const savedCard = {
+  id: 'saved-card',
+  version: 1,
+  customer: { id: customerId },
+  paymentInterface: config.paymentInterface,
+  interfaceAccount: account,
+};
+
+// Bug: the processor forgets a stale mapping but keeps the cards; an early return left them behind.
+it('deletes saved cards when the customer has no mapping', async () => {
+  mapping = {};
+  const deleted: string[] = [];
+  server.use(
+    http.get(`${ct}/payment-methods`, () =>
+      HttpResponse.json({ results: deleted.length ? [] : [savedCard] }),
+    ),
+    http.delete(`${ct}/payment-methods/:id`, ({ params }) => {
+      deleted.push(String(params.id));
+      return HttpResponse.json(savedCard);
+    }),
+  );
+
+  expect((await push(event())).statusCode).toBe(204);
+  expect(deleted).toEqual(['saved-card']);
+  expect(remoteDelete).not.toHaveBeenCalled();
+});
+
+// Bug: a commercetools 409 shared the MONEI 409 ack, so Pub/Sub dropped the event with the card left.
+it('retries when saved-card deletes keep hitting version conflicts', async () => {
+  server.use(
+    http.get(`${ct}/payment-methods`, () => HttpResponse.json({ results: [savedCard] })),
+    http.get(`${ct}/payment-methods/:id`, () => HttpResponse.json(savedCard)),
+    http.delete(`${ct}/payment-methods/:id`, () =>
+      HttpResponse.json({ message: 'ConcurrentModification' }, { status: 409 }),
+    ),
+  );
+
+  expect((await push(event())).statusCode).toBe(500);
+  expect(mapping).toEqual({ [account]: 'monei-customer' });
+});
+
 it.each([
   ['invalid base64', `${event()}!`],
   ['invalid JSON', Buffer.from('{').toString('base64')],
