@@ -426,6 +426,24 @@ describe('saved card routes', () => {
     expect(retry.metadata).toEqual({ ctPaymentId: paymentId, transactionType: 'SALE' });
   });
 
+  // Bug: cards whose tokens died with the stale MONEI customer stayed in checkout and always failed.
+  test('a stale customer retry retires the buyer’s saved cards for this account', async () => {
+    const otherAccountCard = { ...savedCard, id: 'b0a297b-other-account', interfaceAccount: `${account}:live` };
+    cards = [savedCard, otherAccountCard];
+    vi.mocked(monei.payments.create).mockRejectedValueOnce(
+      new ApiException({
+        status: 'ERROR',
+        statusCode: 404,
+        message: 'Customer not found',
+        requestId: '',
+        requestTime: '',
+      }),
+    );
+
+    expect((await createPayment()).statusCode).toBe(200);
+    expect(cards).toEqual([otherAccountCard]);
+  });
+
   test('failed customer linkage still permits payment without requesting a reusable token', async () => {
     objects.delete(mappingKey);
 

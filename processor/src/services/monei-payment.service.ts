@@ -591,7 +591,24 @@ export class MoneiPaymentService extends AbstractPaymentService {
         throw error;
       }
       await this.customerService.forgetCustomerId(platformCustomerId, moneiCustomerId);
+      await this.retireStoredCards(platformCustomerId);
       return this.moneiClient.payments.create(request, options);
+    }
+  }
+
+  // The tokens died with the MONEI customer, so checkout must stop offering these cards.
+  private async retireStoredCards(customerId: string): Promise<void> {
+    try {
+      const methods: PaymentMethod[] = [];
+      for await (const method of this.findStoredPaymentMethods(customerId)) methods.push(method);
+      for (const { id, version } of methods) {
+        await this.ctPaymentMethodService.delete({ id, version, customerId });
+      }
+    } catch (error) {
+      log.error('Could not retire saved cards of a deleted MONEI customer', {
+        customerId,
+        statusCode: (error as { statusCode?: number } | undefined)?.statusCode,
+      });
     }
   }
 
