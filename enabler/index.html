@@ -337,7 +337,11 @@
         createRadioForMethod(methodId, `component — ${type}`);
         document.getElementById(`pm-radio-${methodId}`).checked = true;
         await onMethodSelected(methodId);
-        if (type === "card") await registerStoredCards(enabler);
+        if (type === "card") {
+          await registerStoredCards(enabler).catch(() => {
+            containerExternal.textContent = "Could not load saved cards.";
+          });
+        }
       }
 
       const seededCheckout = new URLSearchParams(window.location.search);
