@@ -26,15 +26,16 @@ export class MoneiButton extends BaseComponent {
   }
 
   async mount(container: string | HTMLElement): Promise<void> {
+    const { monei } = this.base;
     const accountOptions = this.accountOptions();
-    if (!accountOptions) return;
+    if (!monei || !accountOptions) return;
     const sdkComponent = BUTTON_COMPONENTS[this.buttonMethod];
     const isWallet = sdkComponent === "PaymentRequest";
     const wrapper = await this.mountWrapper(container, `<div data-monei-button ${isWallet ? "hidden" : ""}></div>`);
     if (this.wrapper !== wrapper) return;
     const target = wrapper.querySelector<HTMLElement>("[data-monei-button]")!;
 
-    this.component = this.base.monei[sdkComponent]({
+    this.component = monei[sdkComponent]({
       ...accountOptions,
       onBeforeOpen: () => !this.base.activePayment,
       onLoad: (available) => {

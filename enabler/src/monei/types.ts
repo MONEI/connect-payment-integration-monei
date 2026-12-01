@@ -1,7 +1,7 @@
 /** Minimal typings for the parts of MONEI.js v3 the enabler uses. https://docs.monei.com/monei-js/reference */
 
 export type WalletMethod = "applePay" | "googlePay";
-export type MoneiMethod = "card" | "bizum" | "paypal" | WalletMethod;
+export type MoneiMethod = "card" | "bizum" | "paypal" | WalletMethod | "mbway" | "multibanco";
 export type TransactionType = "SALE" | "AUTH";
 
 export type MoneiSubmitResult = {

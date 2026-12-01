@@ -7,16 +7,16 @@ export const cards = {
   declined: '4444444444444505',
 };
 
-type Method = 'card' | 'bizum' | 'paypal' | 'applePay' | 'googlePay';
-type Storefront = Pick<Checkout, 'sessionId' | 'processorUrl'>;
+type Method = 'card' | 'bizum' | 'paypal' | 'applePay' | 'googlePay' | 'mbway' | 'multibanco';
+type Storefront = Pick<Checkout, 'cartId' | 'sessionId' | 'processorUrl'>;
 
 export async function openCheckout(
   page: Page,
-  { sessionId, processorUrl }: Storefront,
+  { cartId, sessionId, processorUrl }: Storefront,
   method: Method = 'card',
 ) {
   const response = page.waitForResponse(`${processorUrl}/operations/config`);
-  const query = new URLSearchParams({ sessionId, processorUrl, method });
+  const query = new URLSearchParams({ cartId, sessionId, processorUrl, method });
   const [config] = await Promise.all([
     response,
     page.goto(`/?${query}`, { waitUntil: 'domcontentloaded' }).catch(() => {

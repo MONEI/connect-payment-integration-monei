@@ -3,7 +3,7 @@
 [![CI](https://github.com/MONEI/connect-payment-integration-monei/actions/workflows/ci.yml/badge.svg)](https://github.com/MONEI/connect-payment-integration-monei/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 
-The MONEI Connector accepts card, Bizum, PayPal, Apple Pay and Google Pay payments in a commercetools project. It supports capture, cancellation and refunds through commercetools. The processor uses signed callbacks to update payments.
+The MONEI Connector accepts card, Bizum, PayPal, Apple Pay, Google Pay, MB WAY and Multibanco payments in a commercetools project. It supports capture, cancellation and refunds through commercetools. The processor uses signed callbacks to update payments.
 
 Deploy this version from GitHub with the Connect CLI. Marketplace listing is pending.
 
@@ -16,17 +16,19 @@ The applications use the commercetools payment integration template. [Payment in
 
 ## Supported payment methods
 
-| Method     | Entry in `MONEI_METHODS` | Transaction types |
-| ---------- | ------------------------ | ----------------- |
-| Card       | `card:onsite`            | `SALE`, `AUTH`    |
-| Bizum      | `bizum:onsite`           | `SALE`            |
-| PayPal     | `paypal:onsite`          | `SALE`, `AUTH`    |
-| Apple Pay  | `applePay:onsite`        | `SALE`, `AUTH`    |
-| Google Pay | `googlePay:onsite`       | `SALE`, `AUTH`    |
+| Method      | Entries in `MONEI_METHODS`               | Transaction types |
+| ----------- | ---------------------------------------- | ----------------- |
+| Card        | `card:onsite` or `card:hosted`            | `SALE`, `AUTH`    |
+| Bizum       | `bizum:onsite` or `bizum:hosted`          | `SALE`            |
+| PayPal      | `paypal:onsite` or `paypal:hosted`        | `SALE`, `AUTH`    |
+| Apple Pay   | `applePay:onsite` or `applePay:hosted`    | `SALE`, `AUTH`    |
+| Google Pay  | `googlePay:onsite` or `googlePay:hosted`  | `SALE`, `AUTH`    |
+| MB WAY      | `mbway:hosted`                           | `SALE`            |
+| Multibanco  | `multibanco:hosted`                      | `SALE`            |
 
-In `onsite` mode, MONEI.js confirms the payment in the storefront. Use `onsite` for this version. The processor accepts `hosted` in the configuration, but the enabler requires `onsite`. Hosted checkout, MB WAY and Multibanco are pending.
+In `onsite` mode, MONEI.js confirms the payment in the storefront. In `hosted` mode, the enabler redirects the shopper to MONEI. Provide a return URL in the commercetools session or set `MERCHANT_RETURN_URL`. The return page initializes the enabler with the same commercetools session so it can sync the payment.
 
-`SALE` charges the shopper at once. `AUTH` reserves the amount for later capture. Bizum always uses `SALE`, including when the connector uses `AUTH`.
+`SALE` charges the shopper at once for immediate payment methods. `AUTH` reserves the amount for later capture. Bizum, MB WAY and Multibanco always use `SALE`. A pending MB WAY or Multibanco payment lets checkout proceed with a Pending Charge that the MONEI callback can complete later.
 
 Use commercetools to capture or cancel an open authorization. You can capture an authorization once. PayPal requires capture of the full amount. You can refund part or all of a captured payment through commercetools.
 
@@ -66,7 +68,7 @@ Set these values for the processor. The enabler has no deployment settings. Find
 | `MONEI_API_KEY`                            | Required, secured                | MONEI API key. Use a `pk_test_`, `mk_test_`, `pk_live_` or `mk_live_` key. The prefix sets the test or live mode.          |
 | `MONEI_SIGNING_SECRET`                     | Required for `mk_` keys, secured | One or more `mksec_` secrets for callback verification.                                                                    |
 | `MONEI_METHODS`                            | Optional                         | Comma-separated list of `method:mode` pairs. The default enables the five onsite entries in the payment methods table.     |
-| `MONEI_TRANSACTION_TYPE`                   | Optional                         | `SALE` (default) or `AUTH`. Bizum always uses `SALE`.                                                                      |
+| `MONEI_TRANSACTION_TYPE`                   | Optional                         | `SALE` (default) or `AUTH`. Bizum, MB WAY and Multibanco always use `SALE`.                                                |
 | `MERCHANT_RETURN_URL`                      | Optional                         | Absolute HTTP or HTTPS fallback URL for shopper returns. The return URL from the commercetools session takes priority.     |
 | `STORED_PAYMENT_METHODS_ENABLED`           | Optional                         | Stored-card configuration flag. Keep the default `false`. This version does not support saved cards or recurring payments. |
 | `STORED_PAYMENT_METHODS_PAYMENT_INTERFACE` | Optional                         | Payment interface value for future stored cards. The default is `monei`.                                                   |
@@ -133,7 +135,7 @@ Run `commercetools connect connectorstaged preview` with `--key monei`, a `--dep
 
 Use the Node.js version in [`.nvmrc`](./.nvmrc). Run `npm ci` in `processor/` and `enabler/`. Run `make test`, `make lint` and `make build` from the repository root.
 
-The end-to-end suite runs a local storefront against a commercetools test project and the MONEI sandbox. Two local runs passed 21 tests each. The `v2` callback test skipped because it needs a scoped test key and its signing secret. The suite checks wallet rendering only. GitHub Actions uses the same suite. Verification of this version in GitHub Actions and with a Connect deployment is pending.
+The end-to-end suite runs a local storefront against a commercetools test project and the MONEI sandbox. The hosted profile covers card 3DS and retrying after leaving the hosted page. The e2e MONEI account does not offer MB WAY or Multibanco, so both specs skip. The `v2` callback spec requires a scoped test key and its signing secret. The suite checks wallet rendering only. GitHub Actions uses the same suite. Verification of this version in GitHub Actions and with a Connect deployment is pending.
 
 Follow the setup and cleanup instructions to run `make e2e-start`, `make e2e` and `make e2e-stop`. [End-to-end tests](./e2e/README.md)
 

@@ -75,6 +75,6 @@ await run(async () => {
   writeGenerated('fixtures.json', JSON.stringify(fixtures, null, 2));
 
   console.log(
-    'Seeded SALE (registered) and AUTH (guest) carts, two Sessions and a sandbox customer.',
+    'Seeded SALE (registered), AUTH (guest) and hosted (guest) carts and Sessions, and a sandbox customer.',
   );
 });

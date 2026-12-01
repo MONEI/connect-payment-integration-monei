@@ -10,7 +10,7 @@ export type ProcessorConfig = {
   sessionId: string;
   amount: number;
   currency: string;
-  methods: { method: string; mode: "onsite" | "hosted"; transactionType: TransactionType }[];
+  methods: { method: MoneiMethod; mode: "onsite" | "hosted"; transactionType: TransactionType }[];
   storedPaymentMethodsConfig?: { isEnabled: boolean };
 };
 

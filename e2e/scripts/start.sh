@@ -40,7 +40,7 @@ if ! compose run --rm --no-deps -T processor-sale npm run connector:post-deploy 
   fail 'the processor post-deploy hook failed'
 fi
 echo 'Processor post-deploy hook completed.'
-compose up -d jwt-mock processor-sale processor-auth callbacks enabler
+compose up -d jwt-mock processor-sale processor-auth processor-hosted callbacks enabler
 
 callback_ready() {
   local response status=0
@@ -54,7 +54,8 @@ callback_ready() {
 }
 wait_for 90 'the SALE callback route through the tunnel' callback_ready "$tunnel_url/sale/webhooks/monei"
 wait_for 90 'the AUTH callback route through the tunnel' callback_ready "$tunnel_url/auth/webhooks/monei"
+wait_for 90 'the hosted callback route through the tunnel' callback_ready "$tunnel_url/hosted/webhooks/monei"
 wait_for 30 'the enabler storefront' curl -fsS --max-time 5 http://127.0.0.1:18300/
 run_script seed
 
-echo 'E2E stack ready. Storefront: http://127.0.0.1:18300. Processors: SALE on 18380, AUTH on 18381.'
+echo 'E2E stack ready. Storefront: http://127.0.0.1:18300. Processors: SALE on 18380, AUTH on 18381, hosted on 18382.'

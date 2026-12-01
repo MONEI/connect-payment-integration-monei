@@ -7,7 +7,10 @@ import { DropinType } from "../src/payment-enabler/payment-enabler";
 const fakeMonei = {} as MoneiSdk;
 const processorWith = (over: Partial<ProcessorClient> = {}) =>
   ({
-    getConfig: vi.fn(async () => ({ accountId: "acc_1", sessionId: "monei_s", amount: 100, currency: "EUR", methods: [] })),
+    getConfig: vi.fn(async () => ({
+      accountId: "acc_1", sessionId: "monei_s", amount: 100, currency: "EUR",
+      methods: [{ method: "card", mode: "onsite", transactionType: "SALE" }],
+    })),
     getPaymentStatus: vi.fn(async () => ({ status: "SUCCEEDED", outcome: "success" })),
     ...over,
   }) as unknown as ProcessorClient;
