@@ -101,6 +101,12 @@ describe('component lifecycle', () => {
       button.click();
       await component.submit({});
       expect(fetchFn).toHaveBeenCalledTimes(2);
+
+      // Bug: a page restored from the back/forward cache after the redirect stayed locked for good.
+      const restored = new Event('pageshow') as PageTransitionEvent;
+      Object.defineProperty(restored, 'persisted', { value: true });
+      window.dispatchEvent(restored);
+      expect(button.disabled).toBe(false);
     } finally {
       navigate.mockRestore();
     }

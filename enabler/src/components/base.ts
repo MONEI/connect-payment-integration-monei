@@ -115,6 +115,16 @@ export abstract class BaseComponent implements PaymentComponent {
         if (!response.redirectUrl) throw new Error('The payment page is unavailable. Try again.');
         // Stay locked until the browser leaves: a second click during a slow navigation would create another payment.
         redirecting = true;
+        // A page restored from the back/forward cache must be payable again.
+        window.addEventListener(
+          'pageshow',
+          (event) => {
+            if (!event.persisted) return;
+            if (this.base.activePayment === wrapper) this.base.activePayment = undefined;
+            if (button) button.disabled = false;
+          },
+          { once: true },
+        );
         window.location.assign(response.redirectUrl);
         return;
       }
