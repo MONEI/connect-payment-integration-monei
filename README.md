@@ -106,6 +106,7 @@ During rotation, set `MONEI_SIGNING_SECRET` to a comma-separated list with the n
 - MONEI finds the buyer's country from the IP address. It shows Bizum only to buyers in Spain.
 - Use currencies with two decimal places. The processor sends the cart amount in minor units.
 - If the result of a payment creation request is unknown and commercetools has no transaction, the connector blocks retries for two hours. After that, a retry logs the missing transaction and continues. Check the payment in MONEI before you take payment again.
+- The customer-deletion event app relies on Connect’s broker delivery and confirms the customer is gone in commercetools before erasing data. Internet reachability and application-level sender verification are unspecified in Connect’s event ingress documentation. [Connect Event application behavior](https://docs.commercetools.com/connect/deployment-behavior-and-environments#event)
 - Look for the processor warning `Paid cart has no order`. Check the payment and the cart before you complete the order.
 
 ## Upgrading from 0.x
