@@ -54,7 +54,7 @@ await run(async () => {
   const keys = [prefix, ...Object.keys(profiles).map((profile) => `${prefix}-${profile}`)];
   keys.push(...customerIds);
   for (const cart of carts) keys.push(cart.id, `cart-${cart.id}`);
-  for (const { id } of payments) keys.push(`payment-${id}`, `hook-${id}-save-card`);
+  for (const { id } of payments) keys.push(`payment-${id}`, `hook-${id}-save-card`, `${id}-save-card`);
 
   const objects = [];
   const where = `key in (${keys.map((key) => JSON.stringify(key)).join(',')})`;
