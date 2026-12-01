@@ -1,16 +1,19 @@
 name: commercetools-monei-e2e
 
-x-processor-environment: &processor-environment
+x-platform-environment: &platform-environment
   CTP_PROJECT_KEY: ${CTP_PROJECT_KEY:-}
   CTP_CLIENT_ID: ${CTP_CLIENT_ID:-}
   CTP_CLIENT_SECRET: ${CTP_CLIENT_SECRET:-}
   CTP_AUTH_URL: ${CTP_AUTH_URL:-}
   CTP_API_URL: ${CTP_API_URL:-}
+  LOGGER_LEVEL: silent
+
+x-processor-environment: &processor-environment
+  <<: *platform-environment
   CTP_SESSION_URL: https://session.${CTP_REGION:-invalid}.commercetools.com
   CTP_CHECKOUT_URL: https://checkout.${CTP_REGION:-invalid}.commercetools.com
   CTP_JWKS_URL: http://jwt-mock:9002/jwt/.well-known/jwks.json
   CTP_JWT_ISSUER: https://issuer.com
-  LOGGER_LEVEL: silent
 
 x-processor: &processor
   image: commercetools-monei-e2e-processor
@@ -64,6 +67,19 @@ services:
       MONEI_METHODS: card:hosted,mbway:hosted,multibanco:hosted
       STORED_PAYMENT_METHODS_ENABLED: 'false'
     ports: ['127.0.0.1:18382:8080']
+
+  events:
+    build:
+      context: ..
+      dockerfile: e2e/apps.Dockerfile
+      target: events
+    env_file:
+      - path: .generated/runtime.env
+        required: false
+    environment:
+      <<: *platform-environment
+      MONEI_API_KEY: ${E2E_SALE_API_KEY:-${MONEI_TEST_PK_KEY:-}}
+    ports: ['127.0.0.1:18383:8080']
 
   enabler:
     build:

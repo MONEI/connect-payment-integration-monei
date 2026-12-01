@@ -14,12 +14,12 @@ jobs:
     name: Verify (${{ matrix.app }})
     runs-on: ubuntu-latest
     strategy:
-      # Always report both applications, rather than cancelling on first failure.
       fail-fast: false
       matrix:
         app:
           - processor
           - enabler
+          - events
     defaults:
       run:
         working-directory: ${{ matrix.app }}

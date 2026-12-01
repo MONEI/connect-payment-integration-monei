@@ -69,3 +69,40 @@ deployAs:
         - key: MONEI_SIGNING_SECRET
           description: Comma-separated mksec_ signing secrets for callbacks. Required for mk_ keys. Keep the previous secret in the list during rotation.
           required: false
+  - name: events
+    applicationType: event
+    endpoint: /events
+    healthCheck:
+      path: /health
+    scripts:
+      postDeploy: npm ci && npm run build && npm run connector:post-deploy
+      preUndeploy: npm ci && npm run build && npm run connector:pre-undeploy
+    configuration:
+      standardConfiguration:
+        - key: CTP_PROJECT_KEY
+          description: The same commercetools project key as the processor.
+          required: true
+        - key: CTP_CLIENT_ID
+          description: commercetools events client ID with view_customers, manage_orders, manage_payment_methods and manage_subscriptions scopes.
+          required: true
+        - key: CTP_AUTH_URL
+          description: commercetools Auth URL
+          required: true
+          default: https://auth.europe-west1.gcp.commercetools.com
+        - key: CTP_API_URL
+          description: commercetools API URL
+          required: true
+          default: https://api.europe-west1.gcp.commercetools.com
+        - key: MONEI_ACCOUNT_ID
+          description: The same MONEI merchant account ID as the processor.
+          required: true
+        - key: STORED_PAYMENT_METHODS_PAYMENT_INTERFACE
+          description: The same stored payment method interface as the processor. Defaults to monei.
+          required: false
+      securedConfiguration:
+        - key: CTP_CLIENT_SECRET
+          description: commercetools events client secret.
+          required: true
+        - key: MONEI_API_KEY
+          description: MONEI API key for the same account and mode as the processor, with access to delete customers.
+          required: true

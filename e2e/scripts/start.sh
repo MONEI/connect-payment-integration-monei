@@ -14,7 +14,7 @@ printf 'monei-e2e-%s\n' "$(node -p "require('node:crypto').randomBytes(8).toStri
 trap 'status=$?; bash "$E2E_DIR/scripts/stop.sh" || true; exit "$status"' ERR
 run_script preflight
 
-compose build processor-sale enabler jwt-mock
+compose build processor-sale events enabler jwt-mock
 tunnel_registered() { compose logs --no-color tunnel 2>/dev/null | grep -q 'Registered tunnel connection'; }
 # Quick tunnels sometimes fail to register on a CI runner; a fresh tunnel usually registers at once.
 for attempt in 1 2 3; do
@@ -40,7 +40,7 @@ if ! compose run --rm --no-deps -T processor-sale npm run connector:post-deploy 
   fail 'the processor post-deploy hook failed'
 fi
 echo 'Processor post-deploy hook completed.'
-compose up -d jwt-mock processor-sale processor-auth processor-hosted callbacks enabler
+compose up -d jwt-mock processor-sale processor-auth processor-hosted callbacks enabler events
 
 callback_ready() {
   local response status=0
@@ -56,6 +56,7 @@ wait_for 90 'the SALE callback route through the tunnel' callback_ready "$tunnel
 wait_for 90 'the AUTH callback route through the tunnel' callback_ready "$tunnel_url/auth/webhooks/monei"
 wait_for 90 'the hosted callback route through the tunnel' callback_ready "$tunnel_url/hosted/webhooks/monei"
 wait_for 30 'the enabler storefront' curl -fsS --max-time 5 http://127.0.0.1:18300/
+wait_for 30 'the events app' curl -fsS --max-time 5 http://127.0.0.1:18383/health
 run_script seed
 
-echo 'E2E stack ready. Storefront: http://127.0.0.1:18300. Processors: SALE on 18380, AUTH on 18381, hosted on 18382.'
+echo 'E2E stack ready. Storefront: http://127.0.0.1:18300. Processors: SALE on 18380, AUTH on 18381, hosted on 18382. Events: 18383.'

@@ -4,6 +4,11 @@
 !processor/tsconfig.json
 !processor/src/
 !processor/src/**
+!events/
+!events/package*.json
+!events/tsconfig.json
+!events/src/
+!events/src/**
 !enabler/
 !enabler/package*.json
 !enabler/index.html
