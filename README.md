@@ -44,6 +44,7 @@ Create an API client with these project-wide scopes for the processor. [Create A
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `manage_orders`           | Read and update carts. This scope also lets the processor use Custom Objects to prevent concurrent payment operations ([commercetools scopes](https://docs.commercetools.com/api/scopes), Orders section). |
 | `manage_payments`         | Create payments and update transactions.                                                                               |
+| `view_customers`          | Read customers to link logged-in payments to their MONEI customer.                                                     |
 | `view_sessions`           | Read Checkout sessions.                                                                                                |
 | `introspect_oauth_tokens` | Validate the OAuth tokens of callers.                                                                                  |
 

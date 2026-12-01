@@ -42,6 +42,7 @@ import { computeTransactionActions, writeTransactions } from '../libs/write-tran
 import { appLogger, paymentSDK } from '../payment-sdk';
 import { AbstractPaymentService } from './abstract-payment.service';
 import { applyMoneiPayment, applyMoneiPaymentToCtPayment } from './apply-monei-payment';
+import { CustomerService } from './customer.service';
 import {
   CancelPaymentRequest,
   CapturePaymentRequest,
@@ -178,10 +179,12 @@ function coveredAmount(payment: Payment): number {
 
 export class MoneiPaymentService extends AbstractPaymentService {
   private readonly moneiClient: Monei;
+  private readonly customerService: CustomerService;
 
   constructor(opts: MoneiPaymentServiceOptions) {
     super(opts.ctCartService, opts.ctPaymentService, opts.ctPaymentMethodService, opts.ctRecurringPaymentJobService);
     this.moneiClient = opts.moneiClient ?? getMoneiClient();
+    this.customerService = new CustomerService(this.moneiClient);
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -213,7 +216,13 @@ export class MoneiPaymentService extends AbstractPaymentService {
 
   public async status(): Promise<StatusResponse> {
     const cfg = getConfig();
-    const requiredPermissions = ['manage_orders', 'manage_payments', 'view_sessions', 'introspect_oauth_tokens'];
+    const requiredPermissions = [
+      'manage_orders',
+      'manage_payments',
+      'view_customers',
+      'view_sessions',
+      'introspect_oauth_tokens',
+    ];
     if (cfg.storedPaymentMethodsEnabled) requiredPermissions.push('manage_recurring_payment_jobs');
 
     const handler = await statusHandler({
@@ -428,6 +437,15 @@ export class MoneiPaymentService extends AbstractPaymentService {
       });
 
       const transactionType = SALE_ONLY_METHODS.has(data.method) ? 'SALE' : config.moneiTransactionType;
+      const { customerId } = ctCart;
+      const moneiCustomerId = customerId
+        ? await this.customerService.getOrCreateCustomerId(
+            customerId,
+            undefined,
+            undefined,
+            ctCart.billingAddress?.phone,
+          )
+        : null;
       const moneiRequest = this.buildMoneiRequest({
         ctCart,
         ctPayment,
@@ -449,7 +467,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
 
       let moneiPayment: MoneiPayment;
       try {
-        moneiPayment = await this.moneiClient.payments.create(moneiRequest, moneiOptions);
+        moneiPayment = await this.createMoneiPayment(moneiRequest, moneiOptions, customerId, moneiCustomerId);
       } catch (error) {
         const status = error instanceof ApiException ? error.statusCode : undefined;
         if (typeof status === 'number' && status >= 400 && status < 500) {
@@ -507,6 +525,25 @@ export class MoneiPaymentService extends AbstractPaymentService {
       } catch {
         log.error('Could not release the cart payment lease', { cartId });
       }
+    }
+  }
+
+  private async createMoneiPayment(
+    request: MoneiCreatePaymentRequest,
+    options: { signal: AbortSignal; timeout: number },
+    platformCustomerId: string | undefined,
+    moneiCustomerId: string | null,
+  ): Promise<MoneiPayment> {
+    if (!platformCustomerId || !moneiCustomerId) return this.moneiClient.payments.create(request, options);
+
+    try {
+      return await this.moneiClient.payments.create({ ...request, customerId: moneiCustomerId }, options);
+    } catch (error) {
+      if (!(error instanceof ApiException && error.statusCode === 404 && error.message === 'Customer not found')) {
+        throw error;
+      }
+      await this.customerService.forgetCustomerId(platformCustomerId, moneiCustomerId);
+      return this.moneiClient.payments.create(request, options);
     }
   }
 

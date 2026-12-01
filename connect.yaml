@@ -13,7 +13,7 @@ deployAs:
           description: commercetools project key
           required: true
         - key: CTP_CLIENT_ID
-          description: commercetools client ID with manage_orders, manage_payments, view_sessions and introspect_oauth_tokens scopes. Stored payment methods also require manage_recurring_payment_jobs.
+          description: commercetools client ID with manage_orders, manage_payments, view_customers, view_sessions and introspect_oauth_tokens scopes. Stored payment methods also require manage_recurring_payment_jobs.
           required: true
         - key: CTP_AUTH_URL
           description: commercetools Auth URL
