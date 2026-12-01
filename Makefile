@@ -3,6 +3,7 @@
 test build lint:
 	npm --prefix processor run $@
 	npm --prefix enabler run $@
+	npm --prefix events run $@
 
 e2e-start:
 	bash e2e/scripts/start.sh

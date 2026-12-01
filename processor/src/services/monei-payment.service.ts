@@ -6,10 +6,11 @@ import {
   ErrorInvalidOperation,
   ErrorResourceNotFound,
   Errorx,
+  GenerateCardDetailsCustomFieldsDraft,
   healthCheckCommercetoolsPermissions,
   statusHandler,
 } from '@commercetools/connect-payments-sdk';
-import { Payment, Transaction } from '@commercetools/platform-sdk';
+import { Payment, PaymentMethod, Transaction } from '@commercetools/platform-sdk';
 import {
   ApiException,
   Monei,
@@ -29,6 +30,8 @@ import {
 import { SupportedPaymentComponentsSchemaDTO } from '../dtos/operations/payment-componets.dto';
 import { AmountSchemaDTO, PaymentModificationStatus } from '../dtos/operations/payment-intents.dto';
 import { TransactionDraftDTO, TransactionResponseDTO } from '../dtos/operations/transaction.dto';
+import { StoredPaymentMethodsResponse } from '../dtos/stored-payment-methods.dto';
+import { hasStatusCode, isCustomObjectCreateConflict } from '../libs/ct-errors';
 import {
   getCartIdFromContext,
   getCheckoutTransactionItemIdFromContext,
@@ -42,6 +45,7 @@ import { computeTransactionActions, writeTransactions } from '../libs/write-tran
 import { appLogger, paymentSDK } from '../payment-sdk';
 import { AbstractPaymentService } from './abstract-payment.service';
 import { applyMoneiPayment, applyMoneiPaymentToCtPayment } from './apply-monei-payment';
+import { CustomerService } from './customer.service';
 import {
   CancelPaymentRequest,
   CapturePaymentRequest,
@@ -62,6 +66,7 @@ const MONEI_REQUEST_TIMEOUT_MS = 15_000;
 const LEASED_MONEI_DEADLINE_MS = 90_000;
 const SYNC_TIMEOUT_MS = 10_000;
 const SYNC_INTERVAL_MS = 1000;
+const HOOK_MARKER_CONTAINER = 'monei-hooks';
 
 type PaymentCreateCode = PaymentErrorSchemaDTO['code'];
 
@@ -178,10 +183,12 @@ function coveredAmount(payment: Payment): number {
 
 export class MoneiPaymentService extends AbstractPaymentService {
   private readonly moneiClient: Monei;
+  private readonly customerService: CustomerService;
 
   constructor(opts: MoneiPaymentServiceOptions) {
     super(opts.ctCartService, opts.ctPaymentService, opts.ctPaymentMethodService, opts.ctRecurringPaymentJobService);
     this.moneiClient = opts.moneiClient ?? getMoneiClient();
+    this.customerService = new CustomerService(this.moneiClient);
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -206,15 +213,25 @@ export class MoneiPaymentService extends AbstractPaymentService {
         transactionType: SALE_ONLY_METHODS.has(method) ? 'SALE' : config.moneiTransactionType,
       })),
       storedPaymentMethodsConfig: {
-        isEnabled: getStoredPaymentMethodsConfig().enabled && !!cart.customerId,
+        isEnabled:
+          getStoredPaymentMethodsConfig().enabled &&
+          !!cart.customerId &&
+          config.moneiMethods.has(PaymentMethodType.CARD),
       },
     };
   }
 
   public async status(): Promise<StatusResponse> {
     const cfg = getConfig();
-    const requiredPermissions = ['manage_orders', 'manage_payments', 'view_sessions', 'introspect_oauth_tokens'];
-    if (cfg.storedPaymentMethodsEnabled) requiredPermissions.push('manage_recurring_payment_jobs');
+    const requiredPermissions = [
+      'manage_orders',
+      'manage_payments',
+      'manage_payment_methods',
+      'manage_types',
+      'view_customers',
+      'view_sessions',
+      'introspect_oauth_tokens',
+    ];
 
     const handler = await statusHandler({
       timeout: cfg.healthCheckTimeout,
@@ -408,6 +425,30 @@ export class MoneiPaymentService extends AbstractPaymentService {
       // Stop PSP calls before the cart lease can expire, including time spent in the guard.
       const moneiOptions = { signal: AbortSignal.timeout(LEASED_MONEI_DEADLINE_MS), timeout: MONEI_REQUEST_TIMEOUT_MS };
       const ctCart = await this.ctCartService.getCart({ id: cartId });
+      const { customerId } = ctCart;
+      const { storePaymentMethod, storedPaymentMethodId } = data;
+      const stored = getStoredPaymentMethodsConfig();
+      let paymentToken: string | undefined;
+      if (storePaymentMethod || storedPaymentMethodId) {
+        if (
+          !stored.enabled ||
+          !customerId ||
+          data.method !== PaymentMethodType.CARD ||
+          (storePaymentMethod && storedPaymentMethodId)
+        ) {
+          throw new PaymentCreateError(400, 'refused', 'This saved card request is unavailable.');
+        }
+        if (storedPaymentMethodId) {
+          const method = await this.getStoredCard(storedPaymentMethodId, customerId).catch((error: unknown) => {
+            if (!(error instanceof ErrorResourceNotFound)) throw error;
+            throw new PaymentCreateError(400, 'refused', 'This saved card is unavailable.');
+          });
+          paymentToken = method.token?.value;
+          if (!paymentToken || method.paymentMethodStatus !== 'Active') {
+            throw new PaymentCreateError(400, 'refused', 'This saved card is unavailable.');
+          }
+        }
+      }
       await this.guardCartPayments(ctCart, moneiOptions);
 
       const amountPlanned = await this.ctCartService.getPaymentAmount({ cart: ctCart }).catch((error: unknown) => {
@@ -428,6 +469,14 @@ export class MoneiPaymentService extends AbstractPaymentService {
       });
 
       const transactionType = SALE_ONLY_METHODS.has(data.method) ? 'SALE' : config.moneiTransactionType;
+      const moneiCustomerId = customerId
+        ? await this.customerService.getOrCreateCustomerId(
+            customerId,
+            undefined,
+            undefined,
+            ctCart.billingAddress?.phone,
+          )
+        : null;
       const moneiRequest = this.buildMoneiRequest({
         ctCart,
         ctPayment,
@@ -435,6 +484,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
         mode,
         transactionType,
         merchantReturnUrl,
+        paymentToken,
       });
       const type = transactionType === 'AUTH' ? 'Authorization' : 'Charge';
       const refusal = new PaymentCreateError(400, 'refused', 'The payment was refused. Try another payment method.');
@@ -449,7 +499,13 @@ export class MoneiPaymentService extends AbstractPaymentService {
 
       let moneiPayment: MoneiPayment;
       try {
-        moneiPayment = await this.moneiClient.payments.create(moneiRequest, moneiOptions);
+        moneiPayment = await this.createMoneiPayment(
+          moneiRequest,
+          moneiOptions,
+          customerId,
+          moneiCustomerId,
+          storePaymentMethod,
+        );
       } catch (error) {
         const status = error instanceof ApiException ? error.statusCode : undefined;
         if (typeof status === 'number' && status >= 400 && status < 500) {
@@ -494,12 +550,14 @@ export class MoneiPaymentService extends AbstractPaymentService {
       }
 
       if (status === 'FAILED') throw refusal;
-      const redirectUrl = moneiPayment.nextAction?.redirectUrl;
+      const action = moneiPayment.nextAction;
+      const redirectUrl = action?.redirectUrl;
+      const shouldRedirect = storedPaymentMethodId ? action?.type !== 'COMPLETE' : mode === 'hosted';
       return {
         paymentReference: ctPayment.id,
         moneiPaymentId,
         ...(moneiRequest.expireAt !== undefined && { expireAt: moneiRequest.expireAt }),
-        ...(mode === 'hosted' && redirectUrl && { redirectUrl }),
+        ...(shouldRedirect && redirectUrl && { redirectUrl }),
       };
     } finally {
       try {
@@ -507,6 +565,50 @@ export class MoneiPaymentService extends AbstractPaymentService {
       } catch {
         log.error('Could not release the cart payment lease', { cartId });
       }
+    }
+  }
+
+  private async createMoneiPayment(
+    request: MoneiCreatePaymentRequest,
+    options: { signal: AbortSignal; timeout: number },
+    platformCustomerId: string | undefined,
+    moneiCustomerId: string | null,
+    saveCard?: boolean,
+  ): Promise<MoneiPayment> {
+    if (!platformCustomerId || !moneiCustomerId) return this.moneiClient.payments.create(request, options);
+
+    try {
+      return await this.moneiClient.payments.create(
+        {
+          ...request,
+          customerId: moneiCustomerId,
+          ...(saveCard && { generatePaymentToken: true, metadata: { ...request.metadata, saveCard: true } }),
+        },
+        options,
+      );
+    } catch (error) {
+      if (!(error instanceof ApiException && error.statusCode === 404 && error.message === 'Customer not found')) {
+        throw error;
+      }
+      await this.customerService.forgetCustomerId(platformCustomerId, moneiCustomerId);
+      await this.retireStoredCards(platformCustomerId);
+      return this.moneiClient.payments.create(request, options);
+    }
+  }
+
+  // The tokens died with the MONEI customer, so checkout must stop offering these cards.
+  private async retireStoredCards(customerId: string): Promise<void> {
+    try {
+      const methods: PaymentMethod[] = [];
+      for await (const method of this.findStoredPaymentMethods(customerId)) methods.push(method);
+      for (const { id, version } of methods) {
+        await this.ctPaymentMethodService.delete({ id, version, customerId });
+      }
+    } catch (error) {
+      log.error('Could not retire saved cards of a deleted MONEI customer', {
+        customerId,
+        statusCode: (error as { statusCode?: number } | undefined)?.statusCode,
+      });
     }
   }
 
@@ -664,8 +766,183 @@ export class MoneiPaymentService extends AbstractPaymentService {
 
   public async applyMoneiPayment(moneiPayment: MoneiPayment): Promise<{ ctPaymentId?: string; applied: boolean }> {
     const result = await applyMoneiPayment(moneiPayment);
-    if (!result) log.warn('MONEI webhook for unknown payment', { moneiPaymentId: moneiPayment.id });
-    return result ?? { applied: false };
+    if (!result) {
+      log.warn('MONEI webhook for unknown payment', { moneiPaymentId: moneiPayment.id });
+      return { applied: false };
+    }
+    if (!result.mismatch) await this.saveCardAfterSuccess(moneiPayment, result.payment);
+    return { ctPaymentId: result.payment.id, applied: result.applied };
+  }
+
+  private async saveCardAfterSuccess(moneiPayment: MoneiPayment, payment: Payment): Promise<void> {
+    const {
+      enabled,
+      config: { paymentInterface, interfaceAccount },
+    } = getStoredPaymentMethodsConfig();
+    const { status, metadata, paymentToken, paymentMethod } = moneiPayment;
+    const customerId = payment.customer?.id;
+    if (
+      !enabled ||
+      !customerId ||
+      payment.paymentMethodInfo.paymentInterface !== MONEI_PAYMENT_INTERFACE ||
+      payment.paymentMethodInfo.method !== PaymentMethodType.CARD ||
+      (status !== 'SUCCEEDED' && status !== 'AUTHORIZED') ||
+      !paymentToken ||
+      !metadata ||
+      !('saveCard' in metadata) ||
+      metadata.saveCard !== true ||
+      ('recurringCharge' in metadata && metadata.recurringCharge)
+    )
+      return;
+
+    const key = `${payment.id}-save-card` as const;
+    // Customer scope: two payments that return the same token must not both create a card.
+    const lease = await acquireLease(`hook-${customerId}-save-card`);
+    if (!lease) throw new Error('The saved card hook is still in progress.');
+
+    try {
+      const customObjects = paymentSDK.ctAPI.client.customObjects();
+      try {
+        await customObjects.withContainerAndKey({ container: HOOK_MARKER_CONTAINER, key }).get().execute();
+        return;
+      } catch (error) {
+        if (!hasStatusCode(error, 404)) throw error;
+      }
+
+      try {
+        await paymentSDK.ctAPI.client.customers().withId({ ID: customerId }).get().execute();
+      } catch (error) {
+        if (!hasStatusCode(error, 404)) throw error;
+        return;
+      }
+
+      let alreadySaved = false;
+      for await (const method of this.findStoredPaymentMethods(customerId)) {
+        if (method.token?.value !== paymentToken) continue;
+        alreadySaved = true;
+        break;
+      }
+      if (!(await holdsLease(lease))) throw new Error('The saved card hook lost its lease.');
+      if (!alreadySaved) {
+        const card = paymentMethod?.card;
+        const expiry = card?.expiration ? new Date(card.expiration * 1000) : undefined;
+        await paymentSDK.ctAPI.paymentMethod.create({
+          customer: { typeId: 'customer', id: customerId },
+          paymentInterface,
+          interfaceAccount,
+          method: PaymentMethodType.CARD,
+          paymentMethodStatus: 'Active',
+          default: false,
+          token: { value: paymentToken },
+          custom: GenerateCardDetailsCustomFieldsDraft({
+            brand: card?.brand,
+            lastFour: card?.last4,
+            expiryMonth: expiry && expiry.getUTCMonth() + 1,
+            expiryYear: expiry?.getUTCFullYear(),
+          }),
+        });
+      }
+      try {
+        await customObjects
+          .post({ body: { container: HOOK_MARKER_CONTAINER, key, version: 0, value: { done: true } } })
+          .execute();
+      } catch (error) {
+        if (!isCustomObjectCreateConflict(error)) throw error;
+      }
+    } finally {
+      await releaseLease(lease);
+    }
+  }
+
+  public async getStoredPaymentMethods(): Promise<StoredPaymentMethodsResponse> {
+    const stored = getStoredPaymentMethodsConfig();
+    if (!stored.enabled) return { storedPaymentMethods: [] };
+    const { customerId } = await this.ctCartService.getCart({ id: getCartIdFromContext() });
+    if (!customerId) return { storedPaymentMethods: [] };
+
+    const storedPaymentMethods: StoredPaymentMethodsResponse['storedPaymentMethods'] = [];
+    for await (const method of this.findStoredPaymentMethods(customerId)) {
+      if (method.method !== PaymentMethodType.CARD || method.paymentMethodStatus !== 'Active' || !method.token?.value)
+        continue;
+      const { id, createdAt, default: isDefault, custom } = method;
+      const { brand, lastFour, expiryMonth, expiryYear } = custom?.fields ?? {};
+      storedPaymentMethods.push({
+        id,
+        type: PaymentMethodType.CARD,
+        createdAt,
+        isDefault,
+        displayOptions: {
+          ...(typeof brand === 'string' && { brand: { key: brand } }),
+          endDigits: typeof lastFour === 'string' ? lastFour : undefined,
+          expiryMonth: typeof expiryMonth === 'number' ? expiryMonth : undefined,
+          expiryYear: typeof expiryYear === 'number' ? expiryYear : undefined,
+        },
+      });
+    }
+    return { storedPaymentMethods };
+  }
+
+  public async deleteStoredPaymentMethod(id: string): Promise<void> {
+    if (!getStoredPaymentMethodsConfig().enabled) throw new ErrorResourceNotFound(id);
+    const { customerId } = await this.ctCartService.getCart({ id: getCartIdFromContext() });
+    if (!customerId) throw new ErrorResourceNotFound(id);
+
+    const method = await this.getStoredCard(id, customerId);
+    const deleted = await this.ctPaymentMethodService.delete({ id: method.id, version: method.version, customerId });
+    if (deleted.token?.value) await this.customerService.deletePaymentMethod(customerId, deleted.token.value);
+  }
+
+  private async getStoredCard(id: string, customerId: string): Promise<PaymentMethod> {
+    const { paymentInterface, interfaceAccount } = getStoredPaymentMethodsConfig().config;
+    const method = await paymentSDK.ctAPI.client
+      .paymentMethods()
+      .withId({ ID: id })
+      .get()
+      .execute()
+      .then(({ body }) => body)
+      .catch((error: unknown) => {
+        if (hasStatusCode(error, 404)) throw new ErrorResourceNotFound(id);
+        throw error;
+      });
+    if (
+      method.customer?.id !== customerId ||
+      method.paymentInterface !== paymentInterface ||
+      method.interfaceAccount !== interfaceAccount ||
+      method.method !== PaymentMethodType.CARD
+    ) {
+      throw new ErrorResourceNotFound(id);
+    }
+    return method;
+  }
+
+  private async *findStoredPaymentMethods(customerId: string): AsyncGenerator<PaymentMethod> {
+    const { paymentInterface, interfaceAccount } = getStoredPaymentMethodsConfig().config;
+    const paymentMethods = paymentSDK.ctAPI.client.paymentMethods();
+    const owned =
+      'customer(id=:customerId) and paymentInterface=:paymentInterface and interfaceAccount=:interfaceAccount';
+    const limit = 100;
+    let lastId: string | undefined;
+    for (;;) {
+      const {
+        body: { results },
+      } = await paymentMethods
+        .get({
+          queryArgs: {
+            where: lastId ? `${owned} and id > :lastId` : owned,
+            'var.customerId': customerId,
+            'var.paymentInterface': paymentInterface,
+            'var.interfaceAccount': interfaceAccount,
+            ...(lastId && { 'var.lastId': lastId }),
+            sort: 'id asc',
+            withTotal: false,
+            limit,
+          },
+        })
+        .execute();
+      yield* results;
+      if (results.length < limit) return;
+      lastId = results[results.length - 1].id;
+    }
   }
 
   private buildMoneiRequest(args: {
@@ -675,8 +952,9 @@ export class MoneiPaymentService extends AbstractPaymentService {
     mode: 'onsite' | 'hosted';
     transactionType: 'SALE' | 'AUTH';
     merchantReturnUrl?: string;
+    paymentToken?: string;
   }): MoneiCreatePaymentRequest {
-    const { ctCart, ctPayment, method, mode, transactionType, merchantReturnUrl } = args;
+    const { ctCart, ctPayment, method, mode, transactionType, merchantReturnUrl, paymentToken } = args;
     const cfg = getConfig();
     const billing = ctCart.billingAddress;
     const shipping = ctCart.shippingAddress;
@@ -693,6 +971,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
       description: `commercetools cart ${ctCart.id}`,
       allowedPaymentMethods: [method],
       transactionType,
+      ...(paymentToken && { paymentToken }),
       ...(mode === 'onsite' && {
         sessionId: sessionId(ctCart.id, cfg.moneiApiKey),
         expireAt: Math.floor(Date.now() / 1000) + 30 * 60,

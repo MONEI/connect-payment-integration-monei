@@ -111,10 +111,8 @@ export abstract class BaseComponent implements PaymentComponent {
       paymentReference = response.paymentReference;
       if (this.wrapper !== wrapper) return;
 
-      if (paymentToken === undefined) {
-        if (!response.redirectUrl) throw new Error('The payment page is unavailable. Try again.');
+      if (paymentToken === undefined && response.redirectUrl) {
         // Stay locked until the browser leaves: a second click during a slow navigation would create another payment.
-        redirecting = true;
         // A page restored from the back/forward cache must be payable again.
         window.addEventListener(
           'pageshow',
@@ -126,6 +124,13 @@ export abstract class BaseComponent implements PaymentComponent {
           { once: true },
         );
         window.location.assign(response.redirectUrl);
+        redirecting = true;
+        return;
+      }
+
+      if (paymentToken === undefined) {
+        if (!request.storedPaymentMethodId) throw new Error('The payment page is unavailable. Try again.');
+        await this.syncPayment(response, wrapper);
         return;
       }
 
@@ -229,5 +234,10 @@ export abstract class BaseComponent implements PaymentComponent {
 
   protected async beforeSubmit(): Promise<{ storePaymentDetails?: boolean }> {
     return (await this.options.onPayButtonClick?.()) ?? {};
+  }
+
+  protected shouldStoreCard(requested?: boolean): boolean {
+    return this.method === 'card' && !!this.base.config.storedPaymentMethodsConfig?.isEnabled &&
+      (requested ?? this.base.getStorePaymentDetails?.() ?? false);
   }
 }

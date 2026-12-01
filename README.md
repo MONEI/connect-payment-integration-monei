@@ -11,8 +11,9 @@ Deploy this version from GitHub with the Connect CLI. Marketplace listing is pen
 
 - The enabler shows MONEI.js payment components in the storefront. Connect deploys it as an assets application.
 - The processor creates payments and updates commercetools transactions. Connect deploys it as a service application.
+- The events app handles `CustomerDeleted` messages. Connect deploys it as an event application in Google Cloud regions.
 
-The applications use the commercetools payment integration template. [Payment integration template](https://docs.commercetools.com/connect/templates/payment-integration)
+The enabler and processor use the commercetools payment integration template. [Payment integration template](https://docs.commercetools.com/connect/templates/payment-integration)
 
 ## Supported payment methods
 
@@ -44,10 +45,15 @@ Create an API client with these project-wide scopes for the processor. [Create A
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `manage_orders`           | Read and update carts. This scope also lets the processor use Custom Objects to prevent concurrent payment operations ([commercetools scopes](https://docs.commercetools.com/api/scopes), Orders section). |
 | `manage_payments`         | Create payments and update transactions.                                                                               |
+| `manage_payment_methods`  | Save, list, and delete shoppers' saved cards.                                                                          |
+| `manage_types`            | Set up the card-details custom type during post-deploy.                                                                |
+| `view_customers`          | Read customers to link logged-in payments to their MONEI customer.                                                     |
 | `view_sessions`           | Read Checkout sessions.                                                                                                |
 | `introspect_oauth_tokens` | Validate the OAuth tokens of callers.                                                                                  |
 
 These are the core scopes for this version. Later features have additional scopes. The processor checks the caller's `manage_checkout_payment_intents` or `manage_project` scope on payment operations.
+
+Create a separate project-wide API client for the events app with `view_customers`, `manage_orders` for Custom Objects, `manage_payment_methods`, and `manage_subscriptions`.
 
 ## Deployment configuration
 
@@ -70,10 +76,20 @@ Set these values for the processor. The enabler has no deployment settings. Find
 | `MONEI_METHODS`                            | Optional                         | Comma-separated list of `method:mode` pairs. The default enables the five onsite entries in the payment methods table.     |
 | `MONEI_TRANSACTION_TYPE`                   | Optional                         | `SALE` (default) or `AUTH`. Bizum, MB WAY and Multibanco always use `SALE`.                                                |
 | `MERCHANT_RETURN_URL`                      | Optional                         | Absolute HTTP or HTTPS fallback URL for shopper returns. The return URL from the commercetools session takes priority.     |
-| `STORED_PAYMENT_METHODS_ENABLED`           | Optional                         | Stored-card configuration flag. Keep the default `false`. This version does not support saved cards or recurring payments. |
-| `STORED_PAYMENT_METHODS_PAYMENT_INTERFACE` | Optional                         | Payment interface value for future stored cards. The default is `monei`.                                                   |
+| `STORED_PAYMENT_METHODS_ENABLED`           | Optional                         | Set to `true` to let signed-in shoppers save and reuse cards. Defaults to `false`.                                         |
+| `STORED_PAYMENT_METHODS_PAYMENT_INTERFACE` | Optional                         | Payment interface used for saved cards. The default is `monei`.                                                           |
 
 The URL defaults in the manifest use `europe-west1.gcp`. Set the URLs for your project region if it differs.
+
+For the events app, use its own `CTP_CLIENT_ID` and `CTP_CLIENT_SECRET`. Set the project key, Auth and Platform URLs, MONEI account and key mode, and saved-card payment interface to match the processor. The events app's MONEI key needs permission to delete customers. The deployment hooks register and remove the `CustomerDeleted` Subscription using the Google Cloud Pub/Sub topic provisioned by Connect. [Connect automation scripts](https://docs.commercetools.com/connect/automation-scripts)
+
+## Saved cards
+
+With saved cards enabled, signed-in shoppers can choose to save a card during payment. After a successful charge or authorization, the signed callback saves the card in commercetools. Checkout displays the brand, last four digits, and expiry. The processor sends the saved token directly to MONEI when the shopper reuses the card. If MONEI asks the shopper to complete an action, Checkout redirects them to the MONEI-provided URL.
+
+Cards are scoped to the shopper, the MONEI account, and the key mode. Deleting a saved card removes it from commercetools first, then from MONEI. Recurring payments are unsupported.
+
+When a shopper is deleted in commercetools, the events app deletes the linked MONEI customer and cleans up the shopper's saved cards for the deployment's MONEI account and mode.
 
 ## Signed callbacks
 
@@ -90,6 +106,7 @@ During rotation, set `MONEI_SIGNING_SECRET` to a comma-separated list with the n
 - MONEI finds the buyer's country from the IP address. It shows Bizum only to buyers in Spain.
 - Use currencies with two decimal places. The processor sends the cart amount in minor units.
 - If the result of a payment creation request is unknown and commercetools has no transaction, the connector blocks retries for two hours. After that, a retry logs the missing transaction and continues. Check the payment in MONEI before you take payment again.
+- The customer-deletion event app relies on Connect’s broker delivery and confirms the customer is gone in commercetools before erasing data. Internet reachability and application-level sender verification are unspecified in Connect’s event ingress documentation. [Connect Event application behavior](https://docs.commercetools.com/connect/deployment-behavior-and-environments#event)
 - Look for the processor warning `Paid cart has no order`. Check the payment and the cart before you complete the order.
 
 ## Upgrading from 0.x
@@ -129,11 +146,11 @@ commercetools connect connectorstaged create \
   --creator-email "$CONNECTOR_CREATOR_EMAIL"
 ```
 
-Run `commercetools connect connectorstaged preview` with `--key monei`, a `--deployment-key` and your project `--region`. Supply the processor settings with `--configuration`. Use entries of the form `processor.KEY=value`. Start with a MONEI test key. [Preview command](https://docs.commercetools.com/connect/cli#connect-connectorstaged-preview)
+Run `commercetools connect connectorstaged preview` with `--key monei`, a `--deployment-key` and your project `--region`. Supply settings with `--configuration` using `processor.KEY=value` and `events.KEY=value` entries. Start with a MONEI test key. [Preview command](https://docs.commercetools.com/connect/cli#connect-connectorstaged-preview)
 
 ## Tests
 
-Use the Node.js version in [`.nvmrc`](./.nvmrc). Run `npm ci` in `processor/` and `enabler/`. Run `make test`, `make lint` and `make build` from the repository root.
+Use the Node.js version in [`.nvmrc`](./.nvmrc). Run `npm ci` in `processor/`, `enabler/` and `events/`. Run `make test`, `make lint` and `make build` from the repository root.
 
 The end-to-end suite runs a local storefront against a commercetools test project and the MONEI sandbox. The hosted profile covers card 3DS and retrying after leaving the hosted page. The e2e MONEI account does not offer MB WAY or Multibanco, so both specs skip. The `v2` callback spec requires a scoped test key and its signing secret. The suite checks wallet rendering only. GitHub Actions uses the same suite. Verification of this version in GitHub Actions and with a Connect deployment is pending.
 

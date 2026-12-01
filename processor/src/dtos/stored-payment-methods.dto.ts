@@ -3,7 +3,6 @@ import { Static, Type } from '@sinclair/typebox';
 export const StoredPaymentMethodSchema = Type.Object({
   id: Type.String(),
   type: Type.String(),
-  token: Type.String(),
   isDefault: Type.Boolean(),
   createdAt: Type.String({ format: 'date-time' }),
   displayOptions: Type.Object({

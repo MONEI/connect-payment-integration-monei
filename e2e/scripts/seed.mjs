@@ -15,6 +15,9 @@ await run(async () => {
   const prefix = runId();
   const ct = await commercetools();
   const project = await ct.platform('Read commercetools project', '');
+  if (!project.messages?.enabled) {
+    throw new Error('Enable commercetools Messages Query before running the customer deletion spec.');
+  }
   const locale = project.languages[0];
   writeGenerated('seed-started', '');
 
@@ -42,19 +45,31 @@ await run(async () => {
     country: 'ES',
     email: `${prefix}@example.com`,
   };
-  const { customer } = await ct.platform('Create test customer', '/customers', 'POST', {
-    key: prefix,
-    email: address.email,
-    firstName: address.firstName,
-    lastName: address.lastName,
-    password: randomUUID(),
-    addresses: [address],
-    defaultShippingAddress: 0,
-    defaultBillingAddress: 0,
-  });
+  async function createShopper(suffix = '') {
+    const key = `${prefix}${suffix}`;
+    const shopperAddress = { ...address, email: `${key}@example.com` };
+    const { customer } = await ct.platform('Create test customer', '/customers', 'POST', {
+      key,
+      email: shopperAddress.email,
+      firstName: shopperAddress.firstName,
+      lastName: shopperAddress.lastName,
+      password: randomUUID(),
+      addresses: [shopperAddress],
+      defaultShippingAddress: 0,
+      defaultBillingAddress: 0,
+    });
+    return { productId: product.id, customerId: customer.id, address: shopperAddress };
+  }
 
-  const setup = { productId: product.id, customerId: customer.id, address };
-  const fixtures = { setup };
+  const setup = await createShopper();
+  const fixtures = {
+    setup,
+    otherShopper: await createShopper('-other'),
+    linkedShopper: await createShopper('-linked'),
+    deletedShopper: await createShopper('-deleted'),
+  };
+  // Teardown still needs this buyer's ID after the spec deletes the Customer.
+  writeGenerated('deleted-customer-id', fixtures.deletedShopper.customerId);
   for (const profile of Object.keys(profiles)) {
     fixtures[profile] = await createCheckout(ct, setup, profile);
   }

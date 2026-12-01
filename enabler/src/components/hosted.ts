@@ -37,10 +37,10 @@ export class HostedPayment extends BaseComponent {
     wrapper.querySelector("[data-monei-pay]")?.addEventListener("click", () => void this.submit());
   }
 
-  async submit(): Promise<void> {
+  async submit(options?: { storePaymentDetails?: boolean }): Promise<void> {
     await this.runPayment(async () => {
-      await this.beforeSubmit();
-      return { method: this.method };
+      const { storePaymentDetails } = options ?? await this.beforeSubmit();
+      return { method: this.method, ...(this.shouldStoreCard(storePaymentDetails) && { storePaymentMethod: true }) };
     });
   }
 }

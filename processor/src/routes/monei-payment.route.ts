@@ -11,6 +11,7 @@ import {
   PaymentSyncResponseSchema,
   PaymentSyncResponseSchemaDTO,
 } from '../dtos/monei-payment.dto';
+import { StoredPaymentMethodsResponseSchema } from '../dtos/stored-payment-methods.dto';
 import { errorHandler } from '../libs/fastify/error-handler';
 import { log } from '../libs/logger';
 import { MoneiPaymentService, PaymentCreateError } from '../services/monei-payment.service';
@@ -88,6 +89,27 @@ export const paymentRoutes = async (fastify: FastifyInstance, opts: FastifyPlugi
     async (request, reply) => {
       const result = await opts.paymentService.syncPayment(request.params.ref);
       return reply.status(200).send(result);
+    },
+  );
+
+  fastify.get(
+    '/stored-payment-methods',
+    {
+      preHandler: [opts.sessionHeaderAuthHook.authenticate()],
+      schema: { response: { 200: StoredPaymentMethodsResponseSchema } },
+    },
+    async (_request, reply) => reply.send(await opts.paymentService.getStoredPaymentMethods()),
+  );
+
+  fastify.delete<{ Params: { id: string } }>(
+    '/stored-payment-methods/:id',
+    {
+      preHandler: [opts.sessionHeaderAuthHook.authenticate()],
+      schema: { params: Type.Object({ id: Type.String({ format: 'uuid' }) }) },
+    },
+    async (request, reply) => {
+      await opts.paymentService.deleteStoredPaymentMethod(request.params.id);
+      return reply.status(200).send();
     },
   );
 };

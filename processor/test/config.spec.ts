@@ -6,6 +6,10 @@ const env = {
   MONEI_ACCOUNT_ID: '12345678-1234-4123-8123-123456789012',
 };
 
+test('contract 12: startup rejects a missing account ID before mappings can be stored under an empty account', () => {
+  expect(() => loadConfig({ MONEI_API_KEY: env.MONEI_API_KEY })).toThrow('MONEI_ACCOUNT_ID must be a UUID.');
+});
+
 test('rejects an mk_ key that would start without a callback signing secret', () => {
   expect(() => loadConfig({ ...env, MONEI_API_KEY: 'mk_test_example' })).toThrow('MONEI_SIGNING_SECRET');
 });

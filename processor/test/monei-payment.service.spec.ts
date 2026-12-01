@@ -78,8 +78,8 @@ const snapshot = (payment: Payment, status: MoneiPayment['status']): MoneiPaymen
   },
 });
 
-const apiError = (statusCode: number) =>
-  new ApiException({ status: 'ERROR', statusCode, message: 'Upstream error detail', requestId: '', requestTime: '' });
+const apiError = (statusCode: number, message = 'Upstream error detail') =>
+  new ApiException({ status: 'ERROR', statusCode, message, requestId: '', requestTime: '' });
 
 describe('Task 8 payment routes', () => {
   let server: ReturnType<typeof Fastify>;
@@ -93,6 +93,12 @@ describe('Task 8 payment routes', () => {
   const getMonei = vi.fn<Monei['payments']['get']>();
   const createMonei = vi.fn<Monei['payments']['create']>();
   const cancelMonei = vi.fn<Monei['payments']['cancel']>();
+  const createCustomer = vi.fn<Monei['customers']['create']>();
+  const customerId = 'ct-customer';
+  const mappingKey = `${originalConfig.moneiAccountId}:test`;
+  const readCustomer = vi.fn();
+  const writeCustomerMapping = vi.fn<(version: number, value: Record<string, string>) => void>();
+  let customerMapping: { version: number; value: Record<string, string> } | undefined;
 
   function attach(payment: Payment) {
     payments.set(payment.id, payment);
@@ -129,6 +135,16 @@ describe('Task 8 payment routes', () => {
     payments = new Map();
     snapshots = new Map();
     leases = new Map();
+    customerMapping = undefined;
+    readCustomer.mockResolvedValue({
+      body: { email: 'buyer@example.com', firstName: 'CT', lastName: 'Customer' },
+    });
+    writeCustomerMapping.mockImplementation((version, value) => {
+      if (version !== (customerMapping?.version ?? 0)) {
+        throw { statusCode: 409, body: { errors: [{ code: 'ConcurrentModification' }] } };
+      }
+      customerMapping = { version: version + 1, value };
+    });
     vi.spyOn(context, 'getCartIdFromContext').mockReturnValue(cartId);
     vi.spyOn(log, 'warn').mockImplementation(() => undefined);
     vi.spyOn(log, 'error').mockImplementation(() => undefined);
@@ -198,14 +214,37 @@ describe('Task 8 payment routes', () => {
       },
     }));
     const customObjects = {
-      post: writeLease,
-      withContainerAndKey: ({ key }: { key: string }) => ({
-        get: () => ({ execute: async () => ({ body: leases.get(key) }) }),
+      post: (request: Parameters<typeof writeLease>[0]) =>
+        request.body.container === 'monei-customers'
+          ? {
+              execute: async () => {
+                expect(request.body.key).toBe(customerId);
+                writeCustomerMapping(request.body.version, request.body.value);
+              },
+            }
+          : writeLease(request),
+      withContainerAndKey: ({ container, key }: { container: string; key: string }) => ({
+        get: () => ({
+          execute: async () => {
+            if (container === 'monei-customers') {
+              expect(key).toBe(customerId);
+              if (!customerMapping) throw { statusCode: 404 };
+              return { body: customerMapping };
+            }
+            return { body: leases.get(key) };
+          },
+        }),
       }),
     };
     vi.spyOn(paymentSDK.ctAPI.client, 'customObjects').mockReturnValue(
       customObjects as unknown as ReturnType<typeof paymentSDK.ctAPI.client.customObjects>,
     );
+    vi.spyOn(paymentSDK.ctAPI.client, 'customers').mockReturnValue({
+      withId: ({ ID }: { ID: string }) => {
+        expect(ID).toBe(customerId);
+        return { get: () => ({ execute: readCustomer }) };
+      },
+    } as unknown as ReturnType<typeof paymentSDK.ctAPI.client.customers>);
 
     getMonei.mockImplementation(async (id) => {
       const payment = snapshots.get(id);
@@ -219,7 +258,10 @@ describe('Task 8 payment routes', () => {
       ctPaymentService: paymentSDK.ctPaymentService,
       ctPaymentMethodService: paymentSDK.ctPaymentMethodService,
       ctRecurringPaymentJobService: paymentSDK.ctRecurringPaymentJobService,
-      moneiClient: { payments: { create: createMonei, get: getMonei, cancel: cancelMonei } } as unknown as Monei,
+      moneiClient: {
+        payments: { create: createMonei, get: getMonei, cancel: cancelMonei },
+        customers: { create: createCustomer },
+      } as unknown as Monei,
     });
     const sessionHeaderAuthHook = { authenticate: () => async () => {} } as unknown as SessionHeaderAuthenticationHook;
     const authHooks = {
@@ -240,6 +282,142 @@ describe('Task 8 payment routes', () => {
     vi.resetAllMocks();
     vi.restoreAllMocks();
     Object.assign(config, originalConfig);
+  });
+
+  test('contract 1: a guest payment creates no orphan MONEI customer', async () => {
+    expect((await create()).statusCode).toBe(200);
+    expect(createMonei.mock.calls[0][0]).not.toHaveProperty('customerId');
+    expect(createCustomer).not.toHaveBeenCalled();
+    expect(readCustomer).not.toHaveBeenCalled();
+  });
+
+  test('contract 2: reuses the logged-in buyer’s mapping so each payment does not create another customer', async () => {
+    cart.customerId = customerId;
+    customerMapping = { version: 1, value: { [mappingKey]: 'stored-monei-customer' } };
+
+    expect((await create()).statusCode).toBe(200);
+    expect(createMonei.mock.calls[0][0]).toHaveProperty('customerId', 'stored-monei-customer');
+    expect(createCustomer).not.toHaveBeenCalled();
+  });
+
+  test('contract 3: a plain customer SDK error cannot block checkout or store an empty mapping', async () => {
+    cart.customerId = customerId;
+    createCustomer.mockRejectedValueOnce(new Error('Network failed'));
+
+    expect((await create()).statusCode).toBe(200);
+    expect(createMonei.mock.calls[0][0]).not.toHaveProperty('customerId');
+    expect(writeCustomerMapping).not.toHaveBeenCalled();
+    expect(log.error).toHaveBeenCalledWith(expect.stringMatching(/^\[MONEI Customers\]/), expect.any(Object));
+  });
+
+  test('contract 4: a live payment on the same account cannot send a test customer ID', async () => {
+    Object.assign(config, { moneiApiKey: 'pk_live_example', moneiMode: 'live' });
+    cart.customerId = customerId;
+    cart.billingAddress = { country: 'ES', firstName: 'Billing', phone: '600 123 456' };
+    customerMapping = { version: 7, value: { [mappingKey]: 'test-customer' } };
+    createCustomer.mockResolvedValueOnce({ id: 'live-customer' } as Awaited<ReturnType<typeof createCustomer>>);
+
+    expect((await create('mbway')).statusCode).toBe(200);
+    expect(createCustomer.mock.calls[0][0]).toEqual({
+      email: 'buyer@example.com',
+      name: 'CT Customer',
+      phone: '600 123 456',
+      metadata: { platform: 'commercetools', platformCustomerId: customerId },
+    });
+    expect(createMonei.mock.calls[0][0]).toMatchObject({
+      customerId: 'live-customer',
+      customer: { name: 'Billing', phone: '600 123 456' },
+    });
+    expect(customerMapping).toEqual({
+      version: 8,
+      value: { [mappingKey]: 'test-customer', [`${config.moneiAccountId}:live`]: 'live-customer' },
+    });
+  });
+
+  test('contract 6: a stale customer cannot block payment or attach the stale ID on retry', async () => {
+    cart.customerId = customerId;
+    customerMapping = { version: 1, value: { [mappingKey]: 'stale-id', 'another-account:test': 'other-id' } };
+    createMonei.mockRejectedValueOnce(apiError(404, 'Customer not found'));
+    createMonei.mockImplementationOnce(async () => {
+      expect(customerMapping?.value).toEqual({ 'another-account:test': 'other-id' });
+      return snapshot(payments.get(newPaymentId)!, 'PENDING');
+    });
+
+    expect((await create()).statusCode).toBe(200);
+    expect(createMonei).toHaveBeenCalledTimes(2);
+    const [first, retry] = createMonei.mock.calls.map(([request]) => request);
+    expect(first).toHaveProperty('customerId', 'stale-id');
+    expect(retry).not.toHaveProperty('customerId');
+    expect(first).toEqual({ ...retry, customerId: 'stale-id' });
+    expect(createCustomer).not.toHaveBeenCalled();
+  });
+
+  test('contract 6: forgetting a stale customer cannot erase a newer link saved during the removal', async () => {
+    cart.customerId = customerId;
+    customerMapping = { version: 1, value: { [mappingKey]: 'stale-id' } };
+    createMonei.mockRejectedValueOnce(apiError(404, 'Customer not found'));
+    writeCustomerMapping.mockImplementationOnce(() => {
+      customerMapping = { version: 2, value: { [mappingKey]: 'replacement-id' } };
+      throw { statusCode: 409, body: { errors: [{ code: 'ConcurrentModification' }] } };
+    });
+
+    expect((await create()).statusCode).toBe(200);
+    expect(createMonei).toHaveBeenCalledTimes(2);
+    expect(createMonei.mock.calls[1][0]).not.toHaveProperty('customerId');
+    expect(customerMapping.value).toEqual({ [mappingKey]: 'replacement-id' });
+  });
+
+  test.each([
+    ['unrelated 404', true, 404, 'Payment not found'],
+    ['non-exact 404', true, 404, 'Customer not found.'],
+    ['different HTTP status', true, 400, 'Customer not found'],
+    ['missing customerId', false, 404, 'Customer not found'],
+  ] as const)('contract 6: avoids a repeated create on %s', async (_case, linked, status, message) => {
+    if (linked) {
+      cart.customerId = customerId;
+      customerMapping = { version: 1, value: { [mappingKey]: 'stored-id' } };
+    }
+    createMonei.mockRejectedValueOnce(apiError(status, message));
+
+    const result = await create();
+    expect(result.statusCode).toBe(400);
+    expect(result.json()).toMatchObject({ code: 'refused' });
+    expect(createMonei).toHaveBeenCalledTimes(1);
+    expect(writeCustomerMapping).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [404, 400, 'refused'],
+    [503, 503, 'status_unknown'],
+  ])(
+    'contract 6: a retry that fails with HTTP %i surfaces the error without another create',
+    async (status, expected, code) => {
+      cart.customerId = customerId;
+      customerMapping = { version: 1, value: { [mappingKey]: 'stale-id' } };
+      createMonei
+        .mockRejectedValueOnce(apiError(404, 'Customer not found'))
+        .mockRejectedValueOnce(apiError(status, 'Customer not found'));
+
+      const result = await create();
+      expect(result.statusCode).toBe(expected);
+      expect(result.json()).toMatchObject({ code });
+      expect(createMonei).toHaveBeenCalledTimes(2);
+      expect(createMonei.mock.calls[1][0]).not.toHaveProperty('customerId');
+      expect(customerMapping.value).toEqual({});
+    },
+  );
+
+  test('contract 8: the create request does not send an empty phone for a buyer without a billing phone', async () => {
+    cart.customerId = customerId;
+    cart.billingAddress = { country: 'ES', phone: '' };
+    readCustomer.mockResolvedValue({ body: { email: '', firstName: '', lastName: '' } });
+    createCustomer.mockResolvedValueOnce({ id: 'new-customer' } as Awaited<ReturnType<typeof createCustomer>>);
+
+    expect((await create()).statusCode).toBe(200);
+    expect(createCustomer.mock.calls[0][0]).toEqual({
+      metadata: { platform: 'commercetools', platformCustomerId: customerId },
+    });
+    expect(createMonei.mock.calls[0][0]).toHaveProperty('customerId', 'new-customer');
   });
 
   test('blocks a second payment when a late SUCCEEDED result still has an Initial Charge in commercetools', async () => {

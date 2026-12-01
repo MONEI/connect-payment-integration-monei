@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { paymentSDK } from '../payment-sdk';
+import { isCustomObjectCreateConflict, isCustomObjectError } from './ct-errors';
 
 type LeaseKey = `cart-${string}` | `payment-${string}` | `hook-${string}-${string}` | `rtx-${string}`;
 export type Lease = { key: string; owner: string; expiresAt: number };
@@ -10,14 +11,6 @@ const leaseDurationMs = 2 * 60 * 1000;
 
 function customObjects() {
   return paymentSDK.ctAPI.client.customObjects();
-}
-
-function isCustomObjectError(error: unknown, statusCode: number, code: string): boolean {
-  if (!(error instanceof Object) || !('statusCode' in error) || error.statusCode !== statusCode) {
-    return false;
-  }
-  const { body } = error as { body?: { errors?: { code?: string }[] } };
-  return body?.errors?.some((entry) => entry.code === code) ?? false;
 }
 
 async function readLease(key: string) {
@@ -37,12 +30,7 @@ export async function acquireLease(key: LeaseKey): Promise<Lease | undefined> {
     await writeLease(encodedKey, 0, { owner, expiresAt: lease.expiresAt });
     return lease;
   } catch (error) {
-    if (
-      !isCustomObjectError(error, 409, 'ConcurrentModification') &&
-      !isCustomObjectError(error, 400, 'DuplicateField')
-    ) {
-      throw error;
-    }
+    if (!isCustomObjectCreateConflict(error)) throw error;
   }
 
   const current = await readLease(encodedKey);

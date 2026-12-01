@@ -1,14 +1,14 @@
+import { paymentSDK } from '../payment-sdk';
+
 async function postDeploy() {
-  // The connector needs no commercetools resources beyond what Connect provisions.
+  await paymentSDK.ctCustomTypeService.createOrUpdatePredefinedPaymentMethodTypes();
 }
 
 async function run() {
   try {
     await postDeploy();
-  } catch (error) {
-    if (error instanceof Error) {
-      process.stderr.write(`Post-deploy failed: ${error.message}\n`);
-    }
+  } catch {
+    process.stderr.write('Post-deploy failed to set up the commercetools PaymentMethod custom types.\n');
     process.exitCode = 1;
   }
 }

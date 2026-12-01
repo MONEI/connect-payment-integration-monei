@@ -83,7 +83,15 @@ describe('Existing MONEI operations', () => {
         access_token: 'test-token',
         token_type: 'Bearer',
         expires_in: 300,
-        scope: ['manage_orders', 'manage_payments', 'view_sessions', 'introspect_oauth_tokens']
+        scope: [
+          'manage_orders',
+          'manage_payments',
+          'manage_payment_methods',
+          'manage_types',
+          'view_customers',
+          'view_sessions',
+          'introspect_oauth_tokens',
+        ]
           .map((scope) => `${scope}:${project}`)
           .join(' '),
       });

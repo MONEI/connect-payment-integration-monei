@@ -8,6 +8,16 @@ RUN npm run build && npm prune --omit=dev
 USER node
 CMD ["npm", "start"]
 
+FROM node:24.22.1-bookworm-slim AS events
+WORKDIR /app
+COPY events/package*.json ./
+RUN npm ci
+COPY events/tsconfig.json ./
+COPY events/src ./src
+RUN npm run build && npm prune --omit=dev
+USER node
+CMD ["npm", "start"]
+
 FROM node:24.22.1-bookworm-slim AS enabler
 WORKDIR /app
 RUN chown node:node /app
