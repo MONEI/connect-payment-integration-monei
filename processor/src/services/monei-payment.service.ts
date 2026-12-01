@@ -796,7 +796,8 @@ export class MoneiPaymentService extends AbstractPaymentService {
       return;
 
     const key = `${payment.id}-save-card` as const;
-    const lease = await acquireLease(`hook-${key}`);
+    // Customer scope: two payments that return the same token must not both create a card.
+    const lease = await acquireLease(`hook-${customerId}-save-card`);
     if (!lease) throw new Error('The saved card hook is still in progress.');
 
     try {
