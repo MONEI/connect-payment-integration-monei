@@ -63,6 +63,32 @@ describe('component lifecycle', () => {
     },
   );
 
+  // Bug: with mixed modes, a failed MONEI.js load rejected the shared setup, so hosted methods failed too.
+  test('a hosted builder still works when MONEI.js fails to load for an onsite method', async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({
+        ...config,
+        methods: [
+          { method: 'card', mode: 'onsite', transactionType: 'SALE' },
+          { method: 'mbway', mode: 'hosted', transactionType: 'SALE' },
+        ],
+      }),
+    );
+    const processor = new ProcessorClient('https://processor.example.com', 'ct-session', fetchFn);
+    const enabler = new MoneiPaymentEnabler(
+      { processorUrl: 'https://processor.example.com', sessionId: 'ct-session' },
+      {
+        processor,
+        loadMonei: vi.fn(async () => {
+          throw new Error('CDN unavailable');
+        }),
+      },
+    );
+
+    await expect(enabler.createComponentBuilder('mbway')).resolves.toBeDefined();
+    await expect(enabler.createComponentBuilder('card')).rejects.toThrow('CDN unavailable');
+  });
+
   // Bug: the lock was released right after location.assign(), so a click during a slow navigation
   // created a second payment while the browser was still loading the hosted page.
   test('stays locked after the hosted redirect starts', async () => {

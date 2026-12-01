@@ -1,14 +1,14 @@
-import { loadMonei } from "../monei/load-monei";
-import { ProcessorClient } from "../monei/processor-client";
-import type { ProcessorConfig } from "../monei/processor-client";
-import type { MoneiSdk } from "../monei/types";
-import { readReturnedPaymentReference } from "../monei/outcome";
-import { CardBuilder } from "../components/payment-methods/card/card";
-import { BizumBuilder } from "../components/payment-methods/bizum/bizum";
-import { PayPalBuilder } from "../components/payment-methods/paypal/paypal";
-import { ApplePayBuilder, GooglePayBuilder } from "../components/payment-methods/wallet/wallet";
-import { HostedPaymentBuilder } from "../components/hosted";
-import { DropinEmbeddedBuilder } from "../dropin/dropin-embedded";
+import { loadMonei } from '../monei/load-monei';
+import { ProcessorClient } from '../monei/processor-client';
+import type { ProcessorConfig } from '../monei/processor-client';
+import type { MoneiSdk } from '../monei/types';
+import { readReturnedPaymentReference } from '../monei/outcome';
+import { CardBuilder } from '../components/payment-methods/card/card';
+import { BizumBuilder } from '../components/payment-methods/bizum/bizum';
+import { PayPalBuilder } from '../components/payment-methods/paypal/paypal';
+import { ApplePayBuilder, GooglePayBuilder } from '../components/payment-methods/wallet/wallet';
+import { HostedPaymentBuilder } from '../components/hosted';
+import { DropinEmbeddedBuilder } from '../dropin/dropin-embedded';
 import {
   DropinType,
   EnablerOptions,
@@ -18,10 +18,12 @@ import {
   PaymentExpressBuilder,
   PaymentResult,
   StoredComponentBuilder,
-} from "./payment-enabler";
+} from './payment-enabler';
 
 export type BaseOptions = {
   monei?: MoneiSdk;
+  /** Resolves when MONEI.js is loaded. Only onsite builders wait for it, so a CDN failure never blocks hosted methods. */
+  moneiReady?: Promise<MoneiSdk>;
   processor: ProcessorClient;
   config: ProcessorConfig;
   locale?: string;
@@ -52,7 +54,10 @@ export const SUPPORTED_COMPONENTS = {
 export class MoneiPaymentEnabler implements PaymentEnabler {
   readonly setupData: Promise<{ baseOptions: BaseOptions }>;
 
-  constructor(options: EnablerOptions, deps: { loadMonei?: typeof loadMonei; processor?: ProcessorClient } = {}) {
+  constructor(
+    options: EnablerOptions,
+    deps: { loadMonei?: typeof loadMonei; processor?: ProcessorClient } = {},
+  ) {
     this.setupData = MoneiPaymentEnabler.setup(options, deps);
   }
 
@@ -60,7 +65,8 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
     options: EnablerOptions,
     deps: { loadMonei?: typeof loadMonei; processor?: ProcessorClient },
   ): Promise<{ baseOptions: BaseOptions }> {
-    const processor = deps.processor ?? new ProcessorClient(options.processorUrl, options.sessionId);
+    const processor =
+      deps.processor ?? new ProcessorClient(options.processorUrl, options.sessionId);
     const config = await processor.getConfig();
 
     const baseOptions: BaseOptions = {
@@ -73,8 +79,13 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
     };
 
     await MoneiPaymentEnabler.handleRedirectReturn(baseOptions);
-    if (config.methods.some(({ mode }) => mode === "onsite")) {
-      baseOptions.monei = await (deps.loadMonei ?? loadMonei)();
+    if (config.methods.some(({ mode }) => mode === 'onsite')) {
+      baseOptions.moneiReady = (deps.loadMonei ?? loadMonei)().then((monei) => {
+        baseOptions.monei = monei;
+        return monei;
+      });
+      // Only onsite builders await it; this keeps a failed load from surfacing as an unhandled rejection.
+      baseOptions.moneiReady.catch(() => {});
     }
     return { baseOptions };
   }
@@ -85,14 +96,14 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
    */
   static async handleRedirectReturn(
     baseOptions: BaseOptions,
-    href: string | undefined = typeof window !== "undefined" ? window.location.href : undefined,
+    href: string | undefined = typeof window !== 'undefined' ? window.location.href : undefined,
   ): Promise<void> {
     const paymentReference = href ? readReturnedPaymentReference(href) : undefined;
     if (!paymentReference) return;
     try {
       const { outcome } = await baseOptions.processor.getPaymentStatus(paymentReference);
-      if (outcome === "processing") return;
-      baseOptions.onComplete({ isSuccess: outcome === "success", paymentReference });
+      if (outcome === 'processing') return;
+      baseOptions.onComplete({ isSuccess: outcome === 'success', paymentReference });
     } catch (error) {
       baseOptions.onError(error, { paymentReference });
     }
@@ -100,7 +111,9 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
 
   async createComponentBuilder(type: string): Promise<PaymentComponentBuilder | never> {
     const { baseOptions } = await this.setupData;
-    const hosted = baseOptions.config.methods.find(({ method, mode }) => method === type && mode === "hosted");
+    const hosted = baseOptions.config.methods.find(
+      ({ method, mode }) => method === type && mode === 'hosted',
+    );
     if (hosted) return new HostedPaymentBuilder(hosted.method, baseOptions);
 
     const Builder = Object.prototype.hasOwnProperty.call(SUPPORTED_COMPONENTS, type)
@@ -108,9 +121,10 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
       : undefined;
     if (!Builder) {
       throw new Error(
-        `Component type not supported: ${type}. Supported types: ${Object.keys(SUPPORTED_COMPONENTS).join(", ")}`,
+        `Component type not supported: ${type}. Supported types: ${Object.keys(SUPPORTED_COMPONENTS).join(', ')}`,
       );
     }
+    await baseOptions.moneiReady;
     return new Builder(baseOptions);
   }
 
@@ -119,6 +133,7 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
     if (type !== DropinType.embedded) {
       throw new Error(`Drop-in type not supported: ${type}. Supported types: embedded`);
     }
+    await baseOptions.moneiReady;
     return new DropinEmbeddedBuilder(baseOptions);
   }
 
