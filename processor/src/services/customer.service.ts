@@ -87,8 +87,9 @@ export class CustomerService {
         await this.readCustomer(platformCustomerId);
       } catch (error) {
         if (statusCode(error) !== 404) throw error;
-        await this.cleanupCustomer(key, id);
-        await this.forgetCustomerId(platformCustomerId, id);
+        if (await this.cleanupCustomer(key, id)) {
+          await this.forgetCustomerId(platformCustomerId, id);
+        }
         return null;
       }
       return id;
@@ -128,31 +129,6 @@ export class CustomerService {
       } else {
         log.error('[MONEI Customers] Could not delete the payment method', details);
       }
-    }
-  }
-
-  /** The events app calls this after confirming the commercetools Customer is gone. */
-  public async deleteCustomer(platformCustomerId: string): Promise<void> {
-    const key = this.mappingKey;
-    const mapping = await this.readMapping(platformCustomerId);
-    if (!mapping) return;
-
-    for (const [otherKey, id] of Object.entries(mapping.value)) {
-      if (otherKey === key) continue;
-      log.error('[MONEI Customers] No configured key for the customer mapping', mappingDetails(otherKey, id));
-    }
-
-    const id = mapping.value[key];
-    if (!id) return;
-    try {
-      await this.deleteAtMonei(key, id);
-      await this.removeMapping(platformCustomerId, key, id);
-    } catch (error) {
-      log.error('[MONEI Customers] Could not erase the customer', {
-        ...mappingDetails(key, id),
-        statusCode: statusCode(error),
-      });
-      throw error;
     }
   }
 
@@ -218,23 +194,20 @@ export class CustomerService {
     }
   }
 
-  private async deleteAtMonei(key: string, id: string): Promise<void> {
+  private async cleanupCustomer(key: string, id: string): Promise<boolean> {
     try {
       await this.moneiClient.customers.delete(id, customerRequestOptions);
     } catch (error) {
-      if (!(error instanceof ApiException && error.statusCode === 404)) throw error;
-      log.debug('[MONEI Customers] Customer already absent at MONEI', mappingDetails(key, id));
+      if (error instanceof ApiException && error.statusCode === 404) {
+        log.debug('[MONEI Customers] Customer already absent at MONEI', mappingDetails(key, id));
+      } else {
+        log.error('[MONEI Customers] Could not clean up the new customer', {
+          ...mappingDetails(key, id),
+          statusCode: statusCode(error),
+        });
+        return false;
+      }
     }
-  }
-
-  private async cleanupCustomer(key: string, id: string): Promise<void> {
-    try {
-      await this.deleteAtMonei(key, id);
-    } catch (error) {
-      log.error('[MONEI Customers] Could not clean up the new customer', {
-        ...mappingDetails(key, id),
-        statusCode: statusCode(error),
-      });
-    }
+    return true;
   }
 }

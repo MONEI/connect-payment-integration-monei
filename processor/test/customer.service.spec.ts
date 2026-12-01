@@ -126,9 +126,6 @@ test('contract 11: a card delete for an unlinked buyer cannot call MONEI with an
 test('contract 14: a deletion before the mapping save cannot leave the new MONEI customer behind', async () => {
   createCustomer.mockImplementationOnce(async () => {
     getCustomer.mockRejectedValue({ statusCode: 404 });
-    // The erasure event has already confirmed that the Customer is gone.
-    await service.deleteCustomer(platformCustomerId);
-    expect(deleteCustomer).not.toHaveBeenCalled();
     return customer('created-after-erasure');
   });
 
@@ -139,24 +136,27 @@ test('contract 14: a deletion before the mapping save cannot leave the new MONEI
   expect(mapping).toEqual({ version: 2, value: {} });
 });
 
-test('only erases the deployment’s link so its key cannot delete customer mappings from another account or mode', async () => {
-  const liveKey = `${config.moneiAccountId}:live`;
-  const foreignAccount = '99999999-1234-4123-8123-123456789012';
-  const foreignKey = `${foreignAccount}:test`;
-  mapping = { version: 2, value: { [mappingKey]: 'own-id', [liveKey]: 'live-id', [foreignKey]: 'foreign-id' } };
-
-  await service.deleteCustomer(platformCustomerId);
-
-  expect(deleteCustomer).toHaveBeenCalledExactlyOnceWith('own-id', expect.any(Object));
-  expect(mapping).toEqual({ version: 3, value: { [liveKey]: 'live-id', [foreignKey]: 'foreign-id' } });
-  expect(log.error).toHaveBeenCalledWith(expect.stringMatching(/^\[MONEI Customers\]/), {
-    moneiCustomerId: 'live-id',
-    accountId: config.moneiAccountId,
-    mode: 'live',
+test('keeps the mapping if cleanup fails after the commercetools customer disappears', async () => {
+  createCustomer.mockImplementationOnce(async () => {
+    getCustomer.mockRejectedValueOnce({ statusCode: 404 });
+    return customer('created-after-erasure');
   });
-  expect(log.error).toHaveBeenCalledWith(expect.stringMatching(/^\[MONEI Customers\]/), {
-    moneiCustomerId: 'foreign-id',
-    accountId: foreignAccount,
-    mode: 'test',
-  });
+  deleteCustomer.mockRejectedValueOnce(
+    new ApiException({
+      status: 'ERROR',
+      statusCode: 503,
+      message: 'Temporary MONEI failure',
+      requestId: '',
+      requestTime: '',
+    }),
+  );
+
+  await expect(link()).resolves.toBeNull();
+
+  expect(deleteCustomer).toHaveBeenCalledExactlyOnceWith('created-after-erasure', expect.any(Object));
+  expect(mapping).toEqual({ version: 1, value: { [mappingKey]: 'created-after-erasure' } });
+  expect(log.error).toHaveBeenCalledWith(
+    '[MONEI Customers] Could not clean up the new customer',
+    expect.objectContaining({ moneiCustomerId: 'created-after-erasure', statusCode: 503 }),
+  );
 });

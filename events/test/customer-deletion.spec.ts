@@ -168,23 +168,27 @@ const savedCard = {
 };
 
 // Bug: the processor forgets a stale mapping but keeps the cards; an early return left them behind.
-it('deletes saved cards when the customer has no mapping', async () => {
-  mapping = {};
-  const deleted: string[] = [];
-  server.use(
-    http.get(`${ct}/payment-methods`, () =>
-      HttpResponse.json({ results: deleted.length ? [] : [savedCard] }),
-    ),
-    http.delete(`${ct}/payment-methods/:id`, ({ params }) => {
-      deleted.push(String(params.id));
-      return HttpResponse.json(savedCard);
-    }),
-  );
+it.each([200, 404])(
+  'deletes saved cards when the mapping response is %i with no link',
+  async (status) => {
+    mapping = {};
+    const deleted: string[] = [];
+    server.use(
+      http.get(ctMapping, () => HttpResponse.json({ version: 1, value: mapping }, { status })),
+      http.get(`${ct}/payment-methods`, () =>
+        HttpResponse.json({ results: deleted.length ? [] : [savedCard] }),
+      ),
+      http.delete(`${ct}/payment-methods/:id`, ({ params }) => {
+        deleted.push(String(params.id));
+        return HttpResponse.json(savedCard);
+      }),
+    );
 
-  expect((await push(event())).statusCode).toBe(204);
-  expect(deleted).toEqual(['saved-card']);
-  expect(remoteDelete).not.toHaveBeenCalled();
-});
+    expect((await push(event())).statusCode).toBe(204);
+    expect(deleted).toEqual(['saved-card']);
+    expect(remoteDelete).not.toHaveBeenCalled();
+  },
+);
 
 // Bug: a commercetools 409 shared the MONEI 409 ack, so Pub/Sub dropped the event with the card left.
 it('retries when saved-card deletes keep hitting version conflicts', async () => {
