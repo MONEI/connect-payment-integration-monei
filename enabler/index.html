@@ -91,6 +91,7 @@
       <div class="album py-5 bg-light">
         <div class="container">
           <div id="container--external"></div>
+          <p id="saved-cards-error" role="alert" hidden></p>
           <output id="payment-result" hidden></output>
 
           <div class="form-group form-check mt-3">
@@ -339,7 +340,9 @@
         await onMethodSelected(methodId);
         if (type === "card") {
           await registerStoredCards(enabler).catch(() => {
-            containerExternal.textContent = "Could not load saved cards.";
+            const error = document.getElementById("saved-cards-error");
+            error.textContent = "Could not load saved cards.";
+            error.hidden = false;
           });
         }
       }
