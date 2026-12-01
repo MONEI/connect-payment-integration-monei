@@ -22,10 +22,9 @@ await run(async () => {
       ct.platform(`Delete test ${label}`, `${path}?version=${resource.version}`, 'DELETE'),
     );
 
-  const customers = (await Promise.all([
-    get(`/customers/key=${prefix}`),
-    get(`/customers/key=${prefix}-other`),
-  ])).filter(Boolean);
+  const customers = (await Promise.all(
+    ['', '-other', '-linked', '-deleted'].map((suffix) => get(`/customers/key=${prefix}${suffix}`)),
+  )).filter(Boolean);
   const guestProfiles = ['auth', 'hosted'];
   const anonymous = guestProfiles.map((profile) => `anonymousId=${JSON.stringify(`${prefix}-${profile}`)}`);
   async function findFixtures(type, where) {
@@ -42,7 +41,10 @@ await run(async () => {
       if (results.length < 100) return resources;
     }
   }
-  const buyerIds = customers.map(({ id }) => JSON.stringify(id));
+  const customerIds = new Set(customers.map(({ id }) => id));
+  if (existsSync(new URL('deleted-customer-id', generatedDir)))
+    customerIds.add(readGenerated('deleted-customer-id'));
+  const buyerIds = [...customerIds].map((id) => JSON.stringify(id));
   const [allCarts, payments] = await Promise.all([
     findFixtures('carts', [...anonymous, ...buyerIds.map((id) => `customerId=${id}`)].join(' or ')),
     findFixtures('payments', [...anonymous, ...buyerIds.map((id) => `customer(id=${id})`)].join(' or ')),
@@ -50,7 +52,7 @@ await run(async () => {
   const carts = allCarts.filter((cart) => cart.key?.startsWith(`${prefix}-`));
   // Match exact run-owned keys. Never delete an entire monei-* container on a shared project.
   const keys = [prefix, ...Object.keys(profiles).map((profile) => `${prefix}-${profile}`)];
-  keys.push(...customers.map(({ id }) => id));
+  keys.push(...customerIds);
   for (const cart of carts) keys.push(cart.id, `cart-${cart.id}`);
   for (const { id } of payments) keys.push(`payment-${id}`, `hook-${id}-save-card`);
 
@@ -79,7 +81,7 @@ await run(async () => {
     ? readGenerated('runtime.env').match(/^MONEI_ACCOUNT_ID=(.+)$/m)?.[1]
     : undefined;
   const mappings = objects.filter(
-    (object) => object.container === 'monei-customers' && customers.some(({ id }) => id === object.key),
+    (object) => object.container === 'monei-customers' && customerIds.has(object.key),
   );
   if (mappings.length && !account) throw new Error('Cannot identify the sandbox account for customer cleanup.');
   for (const mapping of mappings) moneiIds.add(mapping.value[`${account}:test`]);
@@ -136,5 +138,5 @@ await run(async () => {
   }
   const productType = await get(`/product-types/key=${prefix}`);
   if (productType) await remove('product type', `/product-types/${productType.id}`, productType);
-  console.log('Removed this run’s commercetools fixtures and MONEI sandbox customer.');
+  console.log('Removed this run’s commercetools fixtures and MONEI sandbox customers.');
 });

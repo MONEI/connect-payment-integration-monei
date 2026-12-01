@@ -1,6 +1,7 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 export const generatedDir = new URL('../.generated/', import.meta.url);
+export const eventsUrl = 'http://127.0.0.1:18383/events';
 
 export const profiles = {
   sale: {

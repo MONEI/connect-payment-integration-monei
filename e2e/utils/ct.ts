@@ -24,7 +24,12 @@ type PaymentAction =
   | { action: 'cancelPayment' };
 
 type Ct = {
-  platform(label: string, path: string, method?: string, body?: unknown): Promise<Cart | Payment>;
+  platform<T = Cart | Payment>(
+    label: string,
+    path: string,
+    method?: string,
+    body?: unknown,
+  ): Promise<T>;
   paymentIntent(
     processorUrl: string,
     paymentId: string,
