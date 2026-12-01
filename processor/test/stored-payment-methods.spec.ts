@@ -1,5 +1,10 @@
 import { SessionHeaderAuthenticationHook } from '@commercetools/connect-payments-sdk';
-import type { CustomObjectDraft, Payment, PaymentMethod } from '@commercetools/platform-sdk';
+import type {
+  CustomObjectDraft,
+  Payment,
+  PaymentMethod,
+  PaymentMethodPagedQueryResponse,
+} from '@commercetools/platform-sdk';
 import { ApiException, Monei } from '@monei-js/node-sdk';
 import Fastify, { FastifyInstance } from 'fastify';
 import { createHmac } from 'node:crypto';
@@ -27,6 +32,7 @@ const cardId = '2a0a297b-cda6-4148-909e-773056649cdd';
 const paymentId = 'ct-payment';
 const moneiPaymentId = 'monei-payment';
 const hookKey = `hook-${paymentId}-save-card`;
+const markerKey = `monei-hooks/${paymentId}-save-card`;
 const customFields = { brand: 'visa', lastFour: '4422', expiryMonth: 12, expiryYear: 2034 };
 const savedCard: PaymentMethod = {
   id: cardId,
@@ -42,6 +48,12 @@ const savedCard: PaymentMethod = {
   token: { value: token },
   custom: { type: { typeId: 'type', id: 'card-details-type' }, fields: customFields },
 };
+const firstPageOfCards = () =>
+  Array.from({ length: 100 }, (_, index) => ({
+    ...savedCard,
+    id: `1a0a297b-cda6-4148-909e-${String(index).padStart(12, '0')}`,
+    token: { value: `other-token-${index}` },
+  }));
 const payment: Payment = {
   ...mockGetPaymentResultWithoutTransactions,
   id: paymentId,
@@ -70,14 +82,27 @@ describe('saved card routes', () => {
   let app: FastifyInstance;
   let cart: ReturnType<typeof mockGetCartResult>;
   let cards: PaymentMethod[];
-  const leases = new Map<string, { version: number; value: { owner: string; expiresAt: number } }>();
-  const mapping = { version: 1, value: { [interfaceAccount]: moneiCustomerId } };
+  const objects = new Map<string, { version: number; value: CustomObjectDraft['value'] }>();
+  const mappingKey = `monei-customers/${customerId}`;
+  const writeObject = vi.fn<(draft: CustomObjectDraft) => void>();
+  const getCustomer = vi.fn();
   const monei = new Monei(apiKey);
 
   beforeEach(async () => {
     cart = { ...mockGetCartResult(), customerId };
     cards = [];
-    leases.clear();
+    objects.clear();
+    objects.set(mappingKey, { version: 1, value: { [interfaceAccount]: moneiCustomerId } });
+    writeObject.mockClear();
+    writeObject.mockImplementation(({ container, key, version, value }) => {
+      const objectKey = `${container}/${key}`;
+      const currentVersion = objects.get(objectKey)?.version ?? 0;
+      if (currentVersion !== version) {
+        throw { statusCode: 409, body: { errors: [{ code: 'ConcurrentModification' }] } };
+      }
+      objects.set(objectKey, { version: currentVersion + 1, value });
+    });
+    getCustomer.mockReset().mockResolvedValue({ body: { id: customerId } });
     vi.spyOn(config, 'getConfig').mockReturnValue({
       ...config.config,
       moneiApiKey: apiKey,
@@ -88,7 +113,8 @@ describe('saved card routes', () => {
     vi.spyOn(moneiClient, 'getMoneiClient').mockReturnValue(monei);
     vi.spyOn(monei.payments, 'get').mockResolvedValue(success);
     vi.spyOn(monei.payments, 'create').mockResolvedValue({ ...success, status: 'PENDING' });
-    vi.spyOn(monei.customers, 'deletePaymentMethod');
+    vi.spyOn(monei.customers, 'create').mockRejectedValue(new Error('MONEI customer creation failed'));
+    vi.spyOn(monei.customers, 'deletePaymentMethod').mockResolvedValue(undefined);
     vi.spyOn(log, 'debug').mockImplementation(() => undefined);
     vi.spyOn(log, 'error').mockImplementation(() => undefined);
 
@@ -108,32 +134,79 @@ describe('saved card routes', () => {
           queryString.includes(`paymentInterface="${card.paymentInterface}"`) &&
           queryString.includes(`interfaceAccount="${card.interfaceAccount}"`),
       );
-      return { results, total: results.length, count: results.length, offset: 0, limit: 20 };
+      return {
+        results: results.slice(0, 20),
+        total: results.length,
+        count: Math.min(results.length, 20),
+        offset: 0,
+        limit: 20,
+      };
     });
     vi.spyOn(api, 'create').mockImplementation(async () => {
       cards.push(savedCard);
       return savedCard;
     });
-    vi.spyOn(api, 'checkIfExistsByPredicate').mockResolvedValue(true);
-    vi.spyOn(api, 'delete').mockImplementation(async () => {
-      cards = [];
-      return savedCard;
+    vi.spyOn(api, 'checkIfExistsByPredicate').mockImplementation(async ({ queryString }) =>
+      cards.some(({ id, customer }) => queryString === `id="${id}" and customer(id="${customer?.id}")`),
+    );
+    vi.spyOn(api, 'delete').mockImplementation(async ({ id }) => {
+      const index = cards.findIndex((card) => card.id === id);
+      if (index === -1) throw { statusCode: 404 };
+      return cards.splice(index, 1)[0];
     });
-    vi.spyOn(paymentSDK.ctPaymentMethodService, 'get');
-
-    const customObjects = {
-      post: ({ body }: { body: CustomObjectDraft }) => ({
+    const cardClient = {
+      get: ({ queryArgs }: { queryArgs: Record<string, string | number | boolean> }) => ({
         execute: async () => {
-          expect(body.container).toBe('monei-leases');
-          const version = leases.get(body.key)?.version ?? 0;
-          if (version !== body.version) {
-            throw { statusCode: 409, body: { errors: [{ code: 'ConcurrentModification' }] } };
-          }
-          leases.set(body.key, { version: version + 1, value: body.value });
+          expect(queryArgs.where).toBe(
+            'customer(id=:customerId) and paymentInterface=:paymentInterface and interfaceAccount=:interfaceAccount' +
+              (queryArgs['var.lastId'] ? ' and id > :lastId' : ''),
+          );
+          expect(queryArgs.sort).toBe('id asc');
+          const limit = Number(queryArgs.limit ?? 20);
+          const results = cards
+            .filter(
+              (card) =>
+                card.customer?.id === queryArgs['var.customerId'] &&
+                card.paymentInterface === queryArgs['var.paymentInterface'] &&
+                card.interfaceAccount === queryArgs['var.interfaceAccount'] &&
+                card.id > String(queryArgs['var.lastId'] ?? ''),
+            )
+            .sort((a, b) => a.id.localeCompare(b.id))
+            .slice(0, limit);
+          const body: PaymentMethodPagedQueryResponse = { results, count: results.length, offset: 0, limit };
+          return { body };
         },
       }),
+      withId: ({ ID }: { ID: string }) => ({
+        get: () => ({
+          execute: async () => {
+            const body = cards.find(({ id }) => id === ID);
+            if (!body) throw { statusCode: 404 };
+            return { body };
+          },
+        }),
+      }),
+    };
+    vi.spyOn(paymentSDK.ctAPI.client, 'paymentMethods').mockReturnValue(
+      cardClient as unknown as ReturnType<typeof paymentSDK.ctAPI.client.paymentMethods>,
+    );
+    vi.spyOn(paymentSDK.ctAPI.client, 'customers').mockReturnValue({
+      withId: ({ ID }: { ID: string }) => {
+        expect(ID).toBe(customerId);
+        return { get: () => ({ execute: getCustomer }) };
+      },
+    } as unknown as ReturnType<typeof paymentSDK.ctAPI.client.customers>);
+
+    const customObjects = {
+      post: ({ body }: { body: CustomObjectDraft }) => ({ execute: async () => writeObject(body) }),
       withContainerAndKey: ({ container, key }: { container: string; key: string }) => ({
-        get: () => ({ execute: async () => ({ body: container === 'monei-customers' ? mapping : leases.get(key) }) }),
+        get: () => ({
+          execute: async () => {
+            const body = objects.get(`${container}/${key}`);
+            if (!body) throw { statusCode: 404 };
+            return { body };
+          },
+        }),
       }),
     };
     vi.spyOn(paymentSDK.ctAPI.client, 'customObjects').mockReturnValue(
@@ -187,14 +260,18 @@ describe('saved card routes', () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({ code: 'refused' });
-    expect(paymentSDK.ctPaymentMethodService.get).toHaveBeenCalledExactlyOnceWith({
-      customerId,
-      id: cardId,
-      paymentInterface: 'monei',
-      interfaceAccount,
-    });
     expect(paymentSDK.ctPaymentService.createPayment).not.toHaveBeenCalled();
     expect(monei.payments.create).not.toHaveBeenCalled();
+  });
+
+  test('deleting another buyer’s card returns 404 before deleting the CT method or MONEI token', async () => {
+    cards = [{ ...savedCard, customer: { typeId: 'customer', id: otherCustomerId } }];
+
+    const response = await app.inject({ method: 'DELETE', url: `/stored-payment-methods/${cardId}` });
+
+    expect(response.statusCode).toBe(404);
+    expect(paymentSDK.ctAPI.paymentMethod.delete).not.toHaveBeenCalled();
+    expect(monei.customers.deletePaymentMethod).not.toHaveBeenCalled();
   });
 
   test('a failed callback save returns 500 and a retry creates exactly one stored card', async () => {
@@ -203,7 +280,7 @@ describe('saved card routes', () => {
     vi.mocked(monei.payments.get).mockResolvedValue({ ...success, status: 'AUTHORIZED' });
 
     expect((await callback()).statusCode).toBe(500);
-    expect(leases.get(hookKey)?.value.expiresAt).toBe(0);
+    expect(objects.get(`monei-leases/${hookKey}`)?.value.expiresAt).toBe(0);
     expect((await callback()).statusCode).toBe(200);
     expect((await callback()).statusCode).toBe(200);
     expect(cards).toHaveLength(1);
@@ -235,6 +312,42 @@ describe('saved card routes', () => {
     expect(createCard).toHaveBeenCalledTimes(1);
   });
 
+  test('capture does not restore a saved card deleted after authorization', async () => {
+    const metadata = { ...success.metadata, transactionType: 'AUTH' };
+    const authorized: Payment = {
+      ...payment,
+      version: payment.version + 1,
+      transactions: [
+        {
+          id: 'auth-transaction',
+          type: 'Authorization',
+          state: 'Success',
+          amount: payment.amountPlanned,
+          interactionId: moneiPaymentId,
+          interfaceId: moneiPaymentId,
+        },
+      ],
+    };
+    vi.mocked(paymentSDK.ctAPI.payment.updatePayment).mockResolvedValueOnce(authorized);
+    vi.mocked(monei.payments.get).mockResolvedValue({ ...success, status: 'AUTHORIZED', metadata });
+    expect((await callback()).statusCode).toBe(200);
+    expect(cards).toEqual([savedCard]);
+    expect((await app.inject({ method: 'DELETE', url: `/stored-payment-methods/${cardId}` })).statusCode).toBe(200);
+
+    vi.mocked(paymentSDK.ctAPI.payment.getPaymentById).mockResolvedValue(authorized);
+    vi.mocked(monei.payments.get).mockResolvedValue({ ...success, metadata });
+    expect((await callback()).statusCode).toBe(200);
+    expect(await listCards()).toEqual([]);
+    expect(paymentSDK.ctAPI.paymentMethod.create).toHaveBeenCalledTimes(1);
+  });
+
+  test('a callback after commercetools customer deletion acknowledges without saving a card', async () => {
+    getCustomer.mockRejectedValue({ statusCode: 404 });
+
+    expect((await callback()).statusCode).toBe(200);
+    expect(paymentSDK.ctAPI.paymentMethod.create).not.toHaveBeenCalled();
+  });
+
   test('contract 5: an absent MONEI token cannot block the prior CT delete or clear the buyer mapping', async () => {
     cards = [savedCard];
     vi.mocked(monei.customers.deletePaymentMethod).mockImplementation(async () => {
@@ -263,7 +376,8 @@ describe('saved card routes', () => {
       expect.objectContaining({ moneiCustomerId, accountId: account, mode: 'test' }),
     );
     expect(await listCards()).toEqual([]);
-    expect(mapping.value).toEqual({ [interfaceAccount]: moneiCustomerId });
+    expect(writeObject).not.toHaveBeenCalled();
+    expect(objects.get(mappingKey)?.value).toEqual({ [interfaceAccount]: moneiCustomerId });
   });
 
   test('a guest cannot request a reusable card token', async () => {
@@ -284,16 +398,51 @@ describe('saved card routes', () => {
     vi.mocked(monei.payments.get).mockResolvedValue({ ...success, metadata: request.metadata });
 
     expect((await callback()).statusCode).toBe(200);
-    expect(leases.has(hookKey)).toBe(false);
+    expect(objects.has(`monei-leases/${hookKey}`)).toBe(false);
     expect(paymentSDK.ctAPI.paymentMethod.create).not.toHaveBeenCalled();
   });
 
-  test('a callback replay after the CT create already committed acknowledges the duplicate token', async () => {
-    cards = [savedCard];
+  test('a stale customer retry drops the customer ID, token request and save-card metadata', async () => {
+    vi.mocked(monei.payments.create).mockRejectedValueOnce(
+      new ApiException({
+        status: 'ERROR',
+        statusCode: 404,
+        message: 'Customer not found',
+        requestId: '',
+        requestTime: '',
+      }),
+    );
+
+    expect((await createPayment({ storePaymentMethod: true })).statusCode).toBe(200);
+    expect(monei.payments.create).toHaveBeenCalledTimes(2);
+    const [first, retry] = vi.mocked(monei.payments.create).mock.calls.map(([request]) => request);
+    expect(first).toMatchObject({
+      customerId: moneiCustomerId,
+      generatePaymentToken: true,
+      metadata: { saveCard: true },
+    });
+    expect(retry).not.toHaveProperty('customerId');
+    expect(retry).not.toHaveProperty('generatePaymentToken');
+    expect(retry.metadata).toEqual({ ctPaymentId: paymentId, transactionType: 'SALE' });
+  });
+
+  test('failed customer linkage still permits payment without requesting a reusable token', async () => {
+    objects.delete(mappingKey);
+
+    expect((await createPayment({ storePaymentMethod: true })).statusCode).toBe(200);
+    expect(monei.customers.create).toHaveBeenCalledOnce();
+    const [request] = vi.mocked(monei.payments.create).mock.calls[0];
+    expect(request).not.toHaveProperty('customerId');
+    expect(request).not.toHaveProperty('generatePaymentToken');
+    expect(request.metadata).not.toHaveProperty('saveCard');
+  });
+
+  test('a callback replay marks the hook done when its token is already saved beyond the first page', async () => {
+    cards = [...firstPageOfCards(), savedCard];
 
     expect((await callback()).statusCode).toBe(200);
     expect(paymentSDK.ctAPI.paymentMethod.create).not.toHaveBeenCalled();
-    expect(cards).toEqual([savedCard]);
+    expect(objects.has(markerKey)).toBe(true);
   });
 
   test('saving without an account-and-mode suffix would expose test cards in live checkout', async () => {
@@ -315,9 +464,6 @@ describe('saved card routes', () => {
 
     vi.mocked(config.getConfig).mockReturnValue({ ...config.getConfig(), moneiMode: 'live' });
     expect(await listCards()).toEqual([]);
-    expect(paymentSDK.ctAPI.paymentMethod.find).toHaveBeenLastCalledWith({
-      queryString: `customer(id="${customerId}") and paymentInterface="monei" and interfaceAccount="${account}:live"`,
-    });
   });
 
   test('the list exposes display fields without leaking the reusable payment token', async () => {
@@ -332,5 +478,24 @@ describe('saved card routes', () => {
         displayOptions: { brand: { key: 'visa' }, endDigits: '4422', expiryMonth: 12, expiryYear: 2034 },
       },
     ]);
+  });
+
+  test('a card beyond the first page can be listed, charged and deleted', async () => {
+    cards = [...firstPageOfCards(), savedCard];
+
+    expect.soft(await listCards()).toEqual(expect.arrayContaining([expect.objectContaining({ id: cardId })]));
+    expect.soft((await createPayment({ storedPaymentMethodId: cardId })).statusCode).toBe(200);
+    expect
+      .soft(monei.payments.create)
+      .toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ paymentToken: token }), expect.any(Object));
+    expect
+      .soft((await app.inject({ method: 'DELETE', url: `/stored-payment-methods/${cardId}` })).statusCode)
+      .toBe(200);
+    expect.soft(cards.map(({ id }) => id)).not.toContain(cardId);
+    expect(monei.customers.deletePaymentMethod).toHaveBeenCalledExactlyOnceWith(
+      moneiCustomerId,
+      token,
+      expect.any(Object),
+    );
   });
 });
