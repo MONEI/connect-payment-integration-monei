@@ -17,6 +17,39 @@ const config: BaseOptions['config'] = {
 };
 
 describe('component lifecycle', () => {
+  test('explicit false overrides the enabler’s saved-card consent for hosted checkout', async () => {
+    document.body.innerHTML = '<div id="target"></div>';
+    const fetchFn = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({
+        ...config,
+        methods: [{ method: 'card', mode: 'hosted', transactionType: 'SALE' }],
+        storedPaymentMethodsConfig: { isEnabled: true },
+      }))
+      .mockResolvedValueOnce(Response.json({
+        paymentReference: 'payment-1',
+        moneiPaymentId: 'monei-1',
+        redirectUrl: 'https://secure.monei.com/payments/test',
+      }));
+    const processor = new ProcessorClient('https://processor.example.com', 'ct-session', fetchFn);
+    const navigate = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+    try {
+      const enabler = new MoneiPaymentEnabler(
+        { processorUrl: 'https://processor.example.com', sessionId: 'ct-session' },
+        { processor },
+      );
+      enabler.setStorePaymentDetails(true);
+      const component = (await enabler.createComponentBuilder('card')).build({});
+      await component.mount('#target');
+      await component.submit({ storePaymentDetails: false });
+
+      expect(fetchFn).toHaveBeenLastCalledWith('https://processor.example.com/payments', expect.objectContaining({
+        body: JSON.stringify({ method: 'card' }),
+      }));
+    } finally {
+      navigate.mockRestore();
+    }
+  });
+
   test('a saved-card payment requiring buyer action redirects without browser confirmation', async () => {
     document.body.innerHTML = '<div id="target"></div>';
     const redirectUrl = 'https://secure.monei.com/payments/saved-card-challenge';
