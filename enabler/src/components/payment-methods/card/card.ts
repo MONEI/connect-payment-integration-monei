@@ -90,7 +90,7 @@ export class Card extends BaseComponent {
         method: "card",
         paymentToken: result.token,
         cardholderName,
-        ...(storePaymentDetails && { storePaymentMethod: true }),
+        ...(this.shouldStoreCard(storePaymentDetails) && { storePaymentMethod: true }),
       };
     });
   }

@@ -24,6 +24,8 @@ export async function getSessionId(cartId) {
   const { access_token: token } = await tokenResponse.json();
   // The manual checkout helpers use this token to update the cart.
   window.oAuthToken = token;
+  const merchantReturnUrl = new URL(window.location.pathname, window.location.origin);
+  merchantReturnUrl.searchParams.set('cartId', cartId);
 
   return createSession(
     async (draft) => {
@@ -40,6 +42,7 @@ export async function getSessionId(cartId) {
       cartId,
       processorUrl: __VITE_PROCESSOR_URL__,
       allowedPaymentMethods: ['card', 'invoice', 'purchaseorder'],
+      merchantReturnUrl: merchantReturnUrl.href,
     },
   );
 }

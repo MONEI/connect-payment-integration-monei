@@ -17,6 +17,39 @@ const config: BaseOptions['config'] = {
 };
 
 describe('component lifecycle', () => {
+  test('a saved-card payment requiring buyer action redirects without browser confirmation', async () => {
+    document.body.innerHTML = '<div id="target"></div>';
+    const redirectUrl = 'https://secure.monei.com/payments/saved-card-challenge';
+    const fetchFn = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ...config, storedPaymentMethodsConfig: { isEnabled: true } }))
+      .mockResolvedValueOnce(Response.json({ paymentReference: 'payment-1', moneiPaymentId: 'monei-1', redirectUrl }));
+    const processor = new ProcessorClient('https://processor.example.com', 'ct-session', fetchFn);
+    const confirmPayment = vi.fn();
+    const onComplete = vi.fn();
+    const navigate = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+    try {
+      const enabler = new MoneiPaymentEnabler(
+        { processorUrl: 'https://processor.example.com', sessionId: 'ct-session', onComplete },
+        { processor, loadMonei: vi.fn().mockResolvedValue({ confirmPayment }) },
+      );
+      const component = (await enabler.createStoredPaymentMethodBuilder('card')).build({
+        id: 'stored-card-id', brands: ['visa'],
+      });
+      await component.mount('#target');
+      await component.submit();
+
+      expect(navigate).toHaveBeenCalledExactlyOnceWith(redirectUrl);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(fetchFn).toHaveBeenLastCalledWith('https://processor.example.com/payments', expect.objectContaining({
+        body: JSON.stringify({ method: 'card', storedPaymentMethodId: 'stored-card-id' }),
+      }));
+      expect(confirmPayment).not.toHaveBeenCalled();
+      expect(onComplete).not.toHaveBeenCalled();
+    } finally {
+      navigate.mockRestore();
+    }
+  });
+
   test.each(['mbway', 'multibanco'] as const)(
     '%s can start hosted checkout without a MONEI.js token component',
     async (method) => {

@@ -20,7 +20,7 @@ export async function createCheckout(ct, { productId, customerId, address }, pro
     lineItems: [{ productId, variantId: 1, quantity: profile === 'hosted' ? 2 : 1 }],
   });
   const merchantReturnUrl = new URL(storefrontUrl);
-  if (profile === 'hosted') merchantReturnUrl.searchParams.set('cartId', cart.id);
+  if (profile !== 'auth') merchantReturnUrl.searchParams.set('cartId', cart.id);
   const sessionId = await createSession(ct.session, {
     cartId: cart.id,
     processorUrl,

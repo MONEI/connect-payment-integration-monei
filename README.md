@@ -44,6 +44,8 @@ Create an API client with these project-wide scopes for the processor. [Create A
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `manage_orders`           | Read and update carts. This scope also lets the processor use Custom Objects to prevent concurrent payment operations ([commercetools scopes](https://docs.commercetools.com/api/scopes), Orders section). |
 | `manage_payments`         | Create payments and update transactions.                                                                               |
+| `manage_payment_methods`  | Save, list, and delete shoppers' saved cards.                                                                          |
+| `manage_types`            | Set up the card-details custom type during post-deploy.                                                                |
 | `view_customers`          | Read customers to link logged-in payments to their MONEI customer.                                                     |
 | `view_sessions`           | Read Checkout sessions.                                                                                                |
 | `introspect_oauth_tokens` | Validate the OAuth tokens of callers.                                                                                  |
@@ -71,10 +73,16 @@ Set these values for the processor. The enabler has no deployment settings. Find
 | `MONEI_METHODS`                            | Optional                         | Comma-separated list of `method:mode` pairs. The default enables the five onsite entries in the payment methods table.     |
 | `MONEI_TRANSACTION_TYPE`                   | Optional                         | `SALE` (default) or `AUTH`. Bizum, MB WAY and Multibanco always use `SALE`.                                                |
 | `MERCHANT_RETURN_URL`                      | Optional                         | Absolute HTTP or HTTPS fallback URL for shopper returns. The return URL from the commercetools session takes priority.     |
-| `STORED_PAYMENT_METHODS_ENABLED`           | Optional                         | Stored-card configuration flag. Keep the default `false`. This version does not support saved cards or recurring payments. |
-| `STORED_PAYMENT_METHODS_PAYMENT_INTERFACE` | Optional                         | Payment interface value for future stored cards. The default is `monei`.                                                   |
+| `STORED_PAYMENT_METHODS_ENABLED`           | Optional                         | Set to `true` to let signed-in shoppers save and reuse cards. Defaults to `false`.                                         |
+| `STORED_PAYMENT_METHODS_PAYMENT_INTERFACE` | Optional                         | Payment interface used for saved cards. The default is `monei`.                                                           |
 
 The URL defaults in the manifest use `europe-west1.gcp`. Set the URLs for your project region if it differs.
+
+## Saved cards
+
+With saved cards enabled, signed-in shoppers can choose to save a card during payment. After a successful charge or authorization, the signed callback saves the card in commercetools. Checkout displays the brand, last four digits, and expiry. The processor sends the saved token directly to MONEI when the shopper reuses the card. If MONEI asks the shopper to complete an action, Checkout redirects them to the MONEI-provided URL.
+
+Cards are scoped to the shopper, the MONEI account, and the key mode. Deleting a saved card removes it from commercetools first, then from MONEI. Recurring payments are unsupported.
 
 ## Signed callbacks
 

@@ -339,10 +339,6 @@ export type StoredPaymentMethod =
   | BaseStoredPaymentMethod
   | StoredCardPaymentMethod;
 
-export type CocoStoredPaymentMethod = StoredPaymentMethod & {
-  token: string;
-};
-
 /**
  * Represents the payment drop-in types.
  */

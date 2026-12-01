@@ -8,6 +8,7 @@ import { BizumBuilder } from '../components/payment-methods/bizum/bizum';
 import { PayPalBuilder } from '../components/payment-methods/paypal/paypal';
 import { ApplePayBuilder, GooglePayBuilder } from '../components/payment-methods/wallet/wallet';
 import { HostedPaymentBuilder } from '../components/hosted';
+import { StoredCardBuilder } from '../components/payment-methods/card/stored-card';
 import { DropinEmbeddedBuilder } from '../dropin/dropin-embedded';
 import {
   DropinType,
@@ -18,6 +19,7 @@ import {
   PaymentExpressBuilder,
   PaymentResult,
   StoredComponentBuilder,
+  StoredPaymentMethod,
 } from './payment-enabler';
 
 export type BaseOptions = {
@@ -31,6 +33,7 @@ export type BaseOptions = {
   onComplete: (result: PaymentResult) => void;
   onError: (error: unknown, context?: { paymentReference?: string }) => void;
   activePayment?: HTMLElement;
+  getStorePaymentDetails?: () => boolean;
 };
 
 export const SUPPORTED_COMPONENTS = {
@@ -53,17 +56,19 @@ export const SUPPORTED_COMPONENTS = {
  */
 export class MoneiPaymentEnabler implements PaymentEnabler {
   readonly setupData: Promise<{ baseOptions: BaseOptions }>;
+  private storePaymentDetails = false;
 
   constructor(
     options: EnablerOptions,
     deps: { loadMonei?: typeof loadMonei; processor?: ProcessorClient } = {},
   ) {
-    this.setupData = MoneiPaymentEnabler.setup(options, deps);
+    this.setupData = MoneiPaymentEnabler.setup(options, deps, () => this.storePaymentDetails);
   }
 
   private static async setup(
     options: EnablerOptions,
     deps: { loadMonei?: typeof loadMonei; processor?: ProcessorClient },
+    getStorePaymentDetails: () => boolean,
   ): Promise<{ baseOptions: BaseOptions }> {
     const processor =
       deps.processor ?? new ProcessorClient(options.processorUrl, options.sessionId);
@@ -76,6 +81,7 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
       countryCode: options.countryCode,
       onComplete: options.onComplete ?? (() => {}),
       onError: options.onError ?? (() => {}),
+      getStorePaymentDetails,
     };
 
     await MoneiPaymentEnabler.handleRedirectReturn(baseOptions);
@@ -138,7 +144,11 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
   }
 
   async createStoredPaymentMethodBuilder(type: string): Promise<StoredComponentBuilder | never> {
-    throw new Error(`Stored payment methods are not supported yet (requested: ${type})`);
+    const { baseOptions } = await this.setupData;
+    if (type !== 'card' || !baseOptions.config.storedPaymentMethodsConfig?.isEnabled) {
+      throw new Error(`Stored payment method is unavailable: ${type}`);
+    }
+    return new StoredCardBuilder(baseOptions);
   }
 
   async createExpressBuilder(type: string): Promise<PaymentExpressBuilder | never> {
@@ -146,14 +156,22 @@ export class MoneiPaymentEnabler implements PaymentEnabler {
   }
 
   async isStoredPaymentMethodsEnabled(): Promise<boolean> {
-    return false;
+    const { baseOptions } = await this.setupData;
+    return baseOptions.config.storedPaymentMethodsConfig?.isEnabled ?? false;
   }
 
-  async getStoredPaymentMethods(): Promise<{ storedPaymentMethods?: never[] }> {
-    return { storedPaymentMethods: [] };
+  async getStoredPaymentMethods({ allowedMethodTypes }: { allowedMethodTypes: string[] }): Promise<{
+    storedPaymentMethods: StoredPaymentMethod[];
+  }> {
+    const { baseOptions } = await this.setupData;
+    if (!baseOptions.config.storedPaymentMethodsConfig?.isEnabled || !allowedMethodTypes.includes('card')) {
+      return { storedPaymentMethods: [] };
+    }
+    const { storedPaymentMethods } = await baseOptions.processor.getStoredPaymentMethods();
+    return { storedPaymentMethods: storedPaymentMethods.filter(({ type }) => allowedMethodTypes.includes(type)) };
   }
 
-  setStorePaymentDetails(_enabled: boolean): void {
-    // Tokenised stored methods are not offered yet.
+  setStorePaymentDetails(enabled: boolean): void {
+    this.storePaymentDetails = enabled;
   }
 }

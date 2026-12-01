@@ -22,11 +22,13 @@ await run(async () => {
       ct.platform(`Delete test ${label}`, `${path}?version=${resource.version}`, 'DELETE'),
     );
 
-  const customer = await get(`/customers/key=${prefix}`);
+  const customers = (await Promise.all([
+    get(`/customers/key=${prefix}`),
+    get(`/customers/key=${prefix}-other`),
+  ])).filter(Boolean);
   const guestProfiles = ['auth', 'hosted'];
-  const anonymous = guestProfiles.map((profile) => `anonymousId=${JSON.stringify(`${prefix}-${profile}`)}`).join(' or ');
-  async function findFixtures(type, customerPredicate) {
-    const where = customer ? `${anonymous} or ${customerPredicate}` : anonymous;
+  const anonymous = guestProfiles.map((profile) => `anonymousId=${JSON.stringify(`${prefix}-${profile}`)}`);
+  async function findFixtures(type, where) {
     const resources = [];
     for (let offset = 0; ; offset += 100) {
       const query = new URLSearchParams({
@@ -40,16 +42,17 @@ await run(async () => {
       if (results.length < 100) return resources;
     }
   }
+  const buyerIds = customers.map(({ id }) => JSON.stringify(id));
   const [allCarts, payments] = await Promise.all([
-    findFixtures('carts', `customerId=${JSON.stringify(customer?.id)}`),
-    findFixtures('payments', `customer(id=${JSON.stringify(customer?.id)})`),
+    findFixtures('carts', [...anonymous, ...buyerIds.map((id) => `customerId=${id}`)].join(' or ')),
+    findFixtures('payments', [...anonymous, ...buyerIds.map((id) => `customer(id=${id})`)].join(' or ')),
   ]);
   const carts = allCarts.filter((cart) => cart.key?.startsWith(`${prefix}-`));
   // Match exact run-owned keys. Never delete an entire monei-* container on a shared project.
   const keys = [prefix, ...Object.keys(profiles).map((profile) => `${prefix}-${profile}`)];
-  if (customer) keys.push(customer.id);
+  keys.push(...customers.map(({ id }) => id));
   for (const cart of carts) keys.push(cart.id, `cart-${cart.id}`);
-  for (const { id } of payments) keys.push(`payment-${id}`);
+  for (const { id } of payments) keys.push(`payment-${id}`, `hook-${id}-save-card`);
 
   const objects = [];
   const where = `key in (${keys.map((key) => JSON.stringify(key)).join(',')})`;
@@ -72,13 +75,21 @@ await run(async () => {
   if (existsSync(new URL('monei-customer-id', generatedDir)))
     moneiIds.add(readGenerated('monei-customer-id'));
   // Also handle customers linked by the connector, scoped to this account and test mode.
-  const mapping = objects.find(
-    (object) => object.container === 'monei-customers' && object.key === customer?.id,
+  const account = existsSync(new URL('runtime.env', generatedDir))
+    ? readGenerated('runtime.env').match(/^MONEI_ACCOUNT_ID=(.+)$/m)?.[1]
+    : undefined;
+  const mappings = objects.filter(
+    (object) => object.container === 'monei-customers' && customers.some(({ id }) => id === object.key),
   );
-  if (mapping) {
-    const account = readGenerated('runtime.env').match(/^MONEI_ACCOUNT_ID=(.+)$/m)?.[1];
-    if (!account) throw new Error('Cannot identify the sandbox account for customer cleanup.');
-    moneiIds.add(mapping.value[`${account}:test`]);
+  if (mappings.length && !account) throw new Error('Cannot identify the sandbox account for customer cleanup.');
+  for (const mapping of mappings) moneiIds.add(mapping.value[`${account}:test`]);
+
+  if (buyerIds.length && account) {
+    const savedCards = await findFixtures(
+      'payment-methods',
+      `customer(id in (${buyerIds.join(',')})) and paymentInterface="monei" and interfaceAccount="${account}:test"`,
+    );
+    for (const card of savedCards) await remove('saved card', `/payment-methods/${card.id}`, card);
   }
 
   // Close open sandbox payments before deleting their CT references and customers.
@@ -110,7 +121,7 @@ await run(async () => {
   }
   for (const cart of carts) await remove('cart', `/carts/${cart.id}`, cart);
   for (const payment of payments) await remove('payment', `/payments/${payment.id}`, payment);
-  if (customer) await remove('customer', `/customers/${customer.id}`, customer);
+  for (const customer of customers) await remove('customer', `/customers/${customer.id}`, customer);
 
   let product = await get(`/products/key=${prefix}`);
   if (product) {

@@ -37,7 +37,7 @@ describe("MoneiPaymentEnabler", () => {
     await expect(enabler.createComponentBuilder("sepaDirectDebit")).rejects.toThrow(/not supported/);
     await expect(enabler.createDropinBuilder(DropinType.embedded)).resolves.toBeDefined();
     await expect(enabler.createDropinBuilder(DropinType.hpp)).rejects.toThrow(/not supported/);
-    await expect(enabler.createStoredPaymentMethodBuilder("card")).rejects.toThrow(/not supported/);
+    await expect(enabler.createStoredPaymentMethodBuilder("card")).rejects.toThrow(/unavailable/);
     await expect(enabler.isStoredPaymentMethodsEnabled()).resolves.toBe(false);
   });
 

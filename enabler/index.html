@@ -115,7 +115,7 @@
               id="storePaymentMethod"
             />
             <label class="form-check-label" for="storePaymentMethod"
-              >Check to store payment method</label
+              >Save this card</label
             >
           </div>
 
@@ -128,7 +128,7 @@
               type="button"
               class="btn btn-secondary btn-sm"
             >
-              Click to remove this stored payment method
+              Remove saved card
             </button>
           </div>
 
@@ -156,7 +156,7 @@
 
       const methodsStore = new Map();
       const allowedStoredPaymentMethods = ["card"];
-      const paymentMethodTypeToUseForSPM = allowedStoredPaymentMethods[0];
+      let selectedMethod;
 
       const btnLoadOthers = document.getElementById("loadComponents");
       const btnLoadDropins = document.getElementById("loadDropins");
@@ -177,6 +177,8 @@
       }
 
       function clearUI() {
+        void selectedMethod?.component.destroy?.();
+        selectedMethod = undefined;
         methodsStore.clear();
         methodsContainer.innerHTML = "";
         containerExternal.innerHTML = "";
@@ -209,9 +211,10 @@
       }
 
       async function onMethodSelected(methodId) {
-        // TODO: check if submit works for saved payment methods
         const method = methodsStore.get(methodId);
         if (!method) return;
+        if (selectedMethod !== method) await selectedMethod?.component.destroy?.();
+        selectedMethod = method;
         containerExternal.innerHTML = "";
         containerInternal.innerHTML = "";
 
@@ -221,29 +224,75 @@
         const storeCheckbox = document.getElementById("storePaymentMethod");
         const canStorePaymentMethod =
           method.category === "component" &&
-          allowedStoredPaymentMethods.includes(method.type);
+          allowedStoredPaymentMethods.includes(method.type) &&
+          await method.enabler.isStoredPaymentMethodsEnabled();
         storeContainer.classList.toggle("d-none", !canStorePaymentMethod);
         storeCheckbox.checked = false;
+        method.enabler.setStorePaymentDetails(false);
+        storeCheckbox.onchange = () => method.enabler.setStorePaymentDetails(storeCheckbox.checked);
+
+        const removeContainer = document.getElementById("removeStorePaymentMethod-container");
+        removeContainer.classList.toggle("d-none", method.category !== "saved");
+        const removeButton = document.getElementById("removeStorePaymentMethod");
+        removeButton.onclick = async () => {
+          try {
+            await method.component.remove();
+            methodsStore.delete(methodId);
+            document.getElementById(`pm-radio-${methodId}`)?.parentElement.remove();
+            const first = methodsContainer.querySelector('input[name="paymentMethodRadio"]');
+            if (first) {
+              first.checked = true;
+              await onMethodSelected(first.value);
+            } else {
+              clearUI();
+              containerExternal.textContent = "No saved payment methods found";
+            }
+          } catch {
+            alert("Could not remove the saved card.");
+          }
+        };
 
         const builder = method.builder;
         const component = method.component;
         if (builder.componentHasSubmit && !method.hosted) {
           await component.mount("#container--external");
           const customButton = document.createElement("button");
-          customButton.textContent = "Pay with " + methodId;
+          customButton.textContent = method.category === "saved" ? "Pay with saved card" : "Pay with " + methodId;
           customButton.className = "btn btn-lg btn-primary btn-block mt-3";
           customButton.addEventListener("click", async () => {
             if (!document.getElementById("termsCheckbox").checked) {
               alert("Agree to terms");
               return;
             }
-            const storePM =
-              document.getElementById("storePaymentMethod")?.checked;
-            await component.submit({ storePaymentDetails: !!storePM });
+            await component.submit();
           });
           containerInternal.appendChild(customButton);
         } else {
           await component.mount("#container--external");
+        }
+      }
+
+      async function registerStoredCards(enabler) {
+        const { storedPaymentMethods } = await enabler.getStoredPaymentMethods({
+          allowedMethodTypes: allowedStoredPaymentMethods,
+        });
+        if (!storedPaymentMethods?.length) return;
+        const builder = await enabler.createStoredPaymentMethodBuilder("card");
+        for (const { id, displayOptions } of storedPaymentMethods) {
+          const methodId = `saved-${id}`;
+          const label = `Saved card ending in ${displayOptions.endDigits ?? "••••"}`;
+          methodsStore.set(methodId, {
+            category: "saved",
+            type: "card",
+            enabler,
+            builder,
+            component: builder.build({
+              id,
+              brands: displayOptions.brand ? [displayOptions.brand.key] : [],
+              showPayButton: false,
+            }),
+          });
+          createRadioForMethod(methodId, label);
         }
       }
 
@@ -270,6 +319,7 @@
         methodsStore.set(methodId, {
           category: "component",
           type,
+          enabler,
           builder,
           hosted,
           component: await builder.build({
@@ -287,6 +337,7 @@
         createRadioForMethod(methodId, `component — ${type}`);
         document.getElementById(`pm-radio-${methodId}`).checked = true;
         await onMethodSelected(methodId);
+        if (type === "card") await registerStoredCards(enabler);
       }
 
       const seededCheckout = new URLSearchParams(window.location.search);
@@ -452,8 +503,12 @@
       });
       btnLoadStored.addEventListener("click", async (e) => {
         e.preventDefault();
+        clearUI();
         const cartId = document.getElementById("cartId").value.trim();
         const sessionIdSavedPayments = await getSessionId(cartId, false);
+        sessionStorage.setItem(`monei-checkout:${cartId}`, JSON.stringify([
+          sessionIdSavedPayments, __VITE_PROCESSOR_URL__, "card",
+        ]));
         const enabler = new Enabler({
           processorUrl: __VITE_PROCESSOR_URL__,
           sessionId: sessionIdSavedPayments,
@@ -461,38 +516,20 @@
           countryCode: "DE",
         });
         showSpinner();
-        const builder = await enabler.createStoredPaymentMethodBuilder(
-          paymentMethodTypeToUseForSPM
-        );
-        const stored = await enabler.getStoredPaymentMethods({
-          allowedMethodTypes: allowedStoredPaymentMethods,
-        });
-        if (!stored.storedPaymentMethods.length) {
-          containerExternal.textContent = "No saved payment methods found";
-          hideSpinner();
-          return;
-        }
-        let selectedSPM = stored.storedPaymentMethods[0];
-        if (stored.storedPaymentMethods.length > 1) {
-          for (const spm of stored.storedPaymentMethods) {
-            if (
-              confirm(
-                `Use stored payment method ending ****${spm.displayOptions.endDigits}?`
-              )
-            ) {
-              selectedSPM = spm;
-              break;
-            }
+        try {
+          await registerStoredCards(enabler);
+          const first = methodsContainer.querySelector('input[name="paymentMethodRadio"]');
+          if (!first) {
+            containerExternal.textContent = "No saved payment methods found";
+            return;
           }
+          first.checked = true;
+          await onMethodSelected(first.value);
+        } catch {
+          containerExternal.textContent = "Could not load saved cards.";
+        } finally {
+          hideSpinner();
         }
-        const component = await builder.build({
-          id: selectedSPM.id,
-          brands: [selectedSPM.displayOptions.brand.key],
-          showPayButton: !builder.componentHasSubmit,
-        });
-        containerExternal.innerHTML = "";
-        await component.mount("#container--external");
-        hideSpinner();
       });
 
       btnClear.addEventListener("click", (e) => {

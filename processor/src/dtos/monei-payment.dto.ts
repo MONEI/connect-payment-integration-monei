@@ -13,7 +13,7 @@ export enum PaymentMethodType {
 export const PaymentRequestSchema = Type.Object({
   method: Type.String({ minLength: 1 }),
   storePaymentMethod: Type.Optional(Type.Boolean()),
-  storedPaymentMethodId: Type.Optional(Type.String()),
+  storedPaymentMethodId: Type.Optional(Type.String({ format: 'uuid' })),
 });
 
 export const PaymentResponseSchema = Type.Object({

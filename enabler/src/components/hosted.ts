@@ -39,8 +39,8 @@ export class HostedPayment extends BaseComponent {
 
   async submit(): Promise<void> {
     await this.runPayment(async () => {
-      await this.beforeSubmit();
-      return { method: this.method };
+      const { storePaymentDetails } = await this.beforeSubmit();
+      return { method: this.method, ...(this.shouldStoreCard(storePaymentDetails) && { storePaymentMethod: true }) };
     });
   }
 }

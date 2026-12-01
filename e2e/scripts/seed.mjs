@@ -54,7 +54,18 @@ await run(async () => {
   });
 
   const setup = { productId: product.id, customerId: customer.id, address };
-  const fixtures = { setup };
+  const otherAddress = { ...address, email: `${prefix}-other@example.com` };
+  const { customer: otherCustomer } = await ct.platform('Create second test customer', '/customers', 'POST', {
+    key: `${prefix}-other`,
+    email: otherAddress.email,
+    firstName: otherAddress.firstName,
+    lastName: otherAddress.lastName,
+    password: randomUUID(),
+  });
+  const fixtures = {
+    setup,
+    otherShopper: { ...setup, customerId: otherCustomer.id, address: otherAddress },
+  };
   for (const profile of Object.keys(profiles)) {
     fixtures[profile] = await createCheckout(ct, setup, profile);
   }

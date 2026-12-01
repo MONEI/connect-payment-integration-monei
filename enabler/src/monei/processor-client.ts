@@ -4,6 +4,7 @@
  */
 
 import type { MoneiMethod, TransactionType } from "./types";
+import type { StoredPaymentMethod } from "../payment-enabler/payment-enabler";
 
 export type ProcessorConfig = {
   accountId: string;
@@ -69,6 +70,14 @@ export class ProcessorClient {
 
   getPaymentStatus(paymentReference: string, signal?: AbortSignal): Promise<PaymentStatusResponse> {
     return this.request<PaymentStatusResponse>("POST", `/payments/${encodeURIComponent(paymentReference)}/sync`, undefined, signal);
+  }
+
+  getStoredPaymentMethods(): Promise<{ storedPaymentMethods: StoredPaymentMethod[] }> {
+    return this.request("GET", "/stored-payment-methods");
+  }
+
+  deleteStoredPaymentMethod(id: string): Promise<void> {
+    return this.request("DELETE", `/stored-payment-methods/${encodeURIComponent(id)}`);
   }
 
   private async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {

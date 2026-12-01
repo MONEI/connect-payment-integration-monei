@@ -60,7 +60,7 @@ export const webhookRoutes = async (fastify: FastifyInstance, opts: FastifyPlugi
       const result = await opts.paymentService.applyMoneiPayment(payment);
       return reply.status(200).send({ received: true, ...result });
     } catch {
-      // MONEI retries a 5xx after an upstream failure.
+      // MONEI retries a 5xx after an upstream failure or an unfinished callback hook.
       log.error('MONEI webhook processing failed', { moneiPaymentId });
       return reply.status(500).send({ received: false });
     }

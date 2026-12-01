@@ -130,16 +130,13 @@ export async function applyMoneiPaymentToCtPayment(
   return { ...result, mismatch };
 }
 
-export async function applyMoneiPayment(
-  moneiPayment: PaymentSnapshot,
-): Promise<{ ctPaymentId: string; applied: boolean } | undefined> {
+export async function applyMoneiPayment(moneiPayment: PaymentSnapshot) {
   const matches = await paymentSDK.ctPaymentService.findPaymentsByInterfaceId({ interfaceId: moneiPayment.id });
   const ctPaymentId = resolveCtPaymentId(moneiPayment, matches);
   if (!ctPaymentId) return undefined;
 
   try {
-    const { applied } = await applyMoneiPaymentToCtPayment(moneiPayment, ctPaymentId);
-    return { ctPaymentId, applied };
+    return await applyMoneiPaymentToCtPayment(moneiPayment, ctPaymentId);
   } catch (error) {
     if (error instanceof Errorx && error.httpErrorStatus === 404) return undefined;
     throw error;
