@@ -29,7 +29,7 @@ The enabler and processor use the commercetools payment integration template. [P
 
 In `onsite` mode, MONEI.js confirms the payment in the storefront. In `hosted` mode, the enabler redirects the shopper to MONEI. Provide a return URL in the commercetools session or set `MERCHANT_RETURN_URL`. The return page initializes the enabler with the same commercetools session so it can sync the payment.
 
-`SALE` charges the shopper at once for immediate payment methods. `AUTH` reserves the amount for later capture. Bizum, MB WAY and Multibanco always use `SALE`. A pending MB WAY or Multibanco payment lets checkout proceed with a Pending Charge that the MONEI callback can complete later.
+`SALE` charges the shopper at once for immediate payment methods. `AUTH` reserves the amount for later capture. Bizum, MB WAY, Multibanco and recurring renewals always use `SALE`. A pending MB WAY or Multibanco payment lets checkout proceed with a Pending Charge that the MONEI callback can complete later.
 
 Use commercetools to capture or cancel an open authorization. You can capture an authorization once. PayPal requires capture of the full amount. You can refund part or all of a captured payment through commercetools.
 
@@ -46,12 +46,13 @@ Create an API client with these project-wide scopes for the processor. [Create A
 | `manage_orders`           | Read and update carts. This scope also lets the processor use Custom Objects to prevent concurrent payment operations ([commercetools scopes](https://docs.commercetools.com/api/scopes), Orders section). |
 | `manage_payments`         | Create payments and update transactions.                                                                               |
 | `manage_payment_methods`  | Save, list, and delete shoppers' saved cards.                                                                          |
+| `manage_recurring_payment_jobs` | Read and create Checkout recurring payment jobs when saved cards are enabled. |
 | `manage_types`            | Set up the card-details custom type during post-deploy.                                                                |
 | `view_customers`          | Read customers to link logged-in payments to their MONEI customer.                                                     |
 | `view_sessions`           | Read Checkout sessions.                                                                                                |
 | `introspect_oauth_tokens` | Validate the OAuth tokens of callers.                                                                                  |
 
-These are the core scopes for this version. Later features have additional scopes. The processor checks the caller's `manage_checkout_payment_intents` or `manage_project` scope on payment operations.
+The processor checks the caller's `manage_checkout_payment_intents` scope for payment intents and `manage_checkout_transactions` for recurring charges. Both routes also accept `manage_project`.
 
 Create a separate project-wide API client for the events app with `view_customers`, `manage_orders` for Custom Objects, `manage_payment_methods`, and `manage_subscriptions`.
 
@@ -74,9 +75,9 @@ Set these values for the processor. The enabler has no deployment settings. Find
 | `MONEI_API_KEY`                            | Required, secured                | MONEI API key. Use a `pk_test_`, `mk_test_`, `pk_live_` or `mk_live_` key. The prefix sets the test or live mode.          |
 | `MONEI_SIGNING_SECRET`                     | Required for `mk_` keys, secured | One or more `mksec_` secrets for callback verification.                                                                    |
 | `MONEI_METHODS`                            | Optional                         | Comma-separated list of `method:mode` pairs. The default enables the five onsite entries in the payment methods table.     |
-| `MONEI_TRANSACTION_TYPE`                   | Optional                         | `SALE` (default) or `AUTH`. Bizum, MB WAY and Multibanco always use `SALE`.                                                |
+| `MONEI_TRANSACTION_TYPE`                   | Optional                         | `SALE` (default) or `AUTH`. Bizum, MB WAY, Multibanco and recurring renewals always use `SALE`.                                                |
 | `MERCHANT_RETURN_URL`                      | Optional                         | Absolute HTTP or HTTPS fallback URL for shopper returns. The return URL from the commercetools session takes priority.     |
-| `STORED_PAYMENT_METHODS_ENABLED`           | Optional                         | Set to `true` to let signed-in shoppers save and reuse cards. Defaults to `false`.                                         |
+| `STORED_PAYMENT_METHODS_ENABLED`           | Optional                         | Set to `true` to enable saved cards and recurring payments for signed-in shoppers. Defaults to `false`.                                         |
 | `STORED_PAYMENT_METHODS_PAYMENT_INTERFACE` | Optional                         | Payment interface used for saved cards. The default is `monei`.                                                           |
 
 The URL defaults in the manifest use `europe-west1.gcp`. Set the URLs for your project region if it differs.
@@ -87,9 +88,15 @@ For the events app, use its own `CTP_CLIENT_ID` and `CTP_CLIENT_SECRET`. Set the
 
 With saved cards enabled, signed-in shoppers can choose to save a card during payment. After a successful charge or authorization, the signed callback saves the card in commercetools. Checkout displays the brand, last four digits, and expiry. The processor sends the saved token directly to MONEI when the shopper reuses the card. If MONEI asks the shopper to complete an action, Checkout redirects them to the MONEI-provided URL.
 
-Cards are scoped to the shopper, the MONEI account, and the key mode. Deleting a saved card removes it from commercetools first, then from MONEI. Recurring payments are unsupported.
+Cards are scoped to the shopper, the MONEI account, and the key mode. Deleting a saved card removes it from commercetools first, then from MONEI. Checkout refuses buyer deletion while the card has a MONEI sequence mapping. To help a shopper remove such a card, cancel all recurring orders that use it, remove its `monei-sequences` Custom Object keyed by the commercetools PaymentMethod ID, then let the shopper delete the card in Checkout. Canceling an order leaves the mapping in place because several orders can share a card.
 
-When a shopper is deleted in commercetools, the events app deletes the linked MONEI customer and cleans up the shopper's saved cards for the deployment's MONEI account and mode.
+When a shopper is deleted in commercetools, the events app deletes the linked MONEI customer and cleans up the shopper's saved cards and sequence mappings for the deployment's MONEI account and mode.
+
+## Recurring payments
+
+Enable commercetools Checkout and set `STORED_PAYMENT_METHODS_ENABLED=true`. A signed-in shopper pays for a recurring cart with a card. The first payment saves the card even when the shopper leaves the save option unchecked. The connector starts a MONEI sequence using the cart's recurrence policy, or reuses the saved card's existing sequence. For calendar months, it uses 28 days per month as MONEI's minimum interval so shorter months can renew on schedule.
+
+After the first payment succeeds, the signed callback creates a Checkout recurring payment job keyed by the origin payment ID. Checkout schedules renewals and sends them to `POST /operations/transactions`. The processor charges the saved card as a `SALE` and records the outcome against the Checkout transaction item ID so retries can replay it.
 
 ## Signed callbacks
 

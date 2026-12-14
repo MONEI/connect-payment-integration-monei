@@ -20,8 +20,13 @@ Use the MONEI payment connector to accept card, Bizum, PayPal, Apple Pay and Goo
 
    - `manage_orders`
    - `manage_payments`
+   - `manage_payment_methods`
+   - `manage_types`
+   - `view_customers`
    - `view_sessions`
    - `introspect_oauth_tokens`
+
+   Add `manage_recurring_payment_jobs` if you enable saved cards.
 
 ## Install
 
@@ -49,10 +54,10 @@ Set these values on the processor application. The enabler has no deployment set
 | `MONEI_API_KEY`                            | Required, secured                | MONEI API key. Use a `pk_test_`, `mk_test_`, `pk_live_` or `mk_live_` key. The prefix sets the test or live mode.            |
 | `MONEI_SIGNING_SECRET`                     | Required for `mk_` keys, secured | One or more `mksec_` secrets for callback verification.                                                                      |
 | `MONEI_METHODS`                            | Optional                         | Comma-separated list of `method:mode` pairs. The default enables the five onsite entries in the payment methods table below. |
-| `MONEI_TRANSACTION_TYPE`                   | Optional                         | `SALE` (default) or `AUTH`. Bizum always uses `SALE`.                                                                        |
+| `MONEI_TRANSACTION_TYPE`                   | Optional                         | `SALE` (default) or `AUTH`. Bizum and recurring renewals always use `SALE`.                                                                        |
 | `MERCHANT_RETURN_URL`                      | Optional                         | Absolute HTTP or HTTPS fallback URL for shopper returns. The return URL from the commercetools session takes priority.       |
-| `STORED_PAYMENT_METHODS_ENABLED`           | Optional                         | Keep the default `false`. This version does not support saved cards or recurring payments.                                   |
-| `STORED_PAYMENT_METHODS_PAYMENT_INTERFACE` | Optional                         | Payment interface value for future stored cards. The default is `monei`.                                                     |
+| `STORED_PAYMENT_METHODS_ENABLED`           | Optional                         | Set to `true` for saved cards and recurring payments for signed-in shoppers. Defaults to `false`.                                   |
+| `STORED_PAYMENT_METHODS_PAYMENT_INTERFACE` | Optional                         | Payment interface used for saved cards. The default is `monei`.                                                     |
 
 The URL defaults use `europe-west1.gcp`. Set the URLs for your project region if it differs.
 
@@ -83,6 +88,12 @@ MONEI sends no callback for `EXPIRED`. If a payment remains pending or authorize
 ## Using with commercetools Checkout
 
 After deployment, follow the commercetools instructions to add the connector as a payment integration in your Checkout application. The enabler provides individual payment components and an embedded drop-in. Verification with a Connect deployment and a Checkout application is pending. [Checkout connectors and applications](https://docs.commercetools.com/checkout/connectors-and-applications#payment-integrations)
+
+### Recurring payments
+
+Enable recurring orders in Checkout and turn on saved cards in the connector. The first successful payment for a recurring cart saves the card and creates a Checkout job. Checkout schedules subsequent charges.
+
+A buyer can remove the card after the merchant cancels the recurring orders that use it and removes the `monei-sequences` Custom Object keyed by the commercetools PaymentMethod ID. One card can serve multiple orders.
 
 ## Before you go live
 

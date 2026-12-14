@@ -239,6 +239,9 @@ describe('Task 8 payment routes', () => {
     vi.spyOn(paymentSDK.ctAPI.client, 'customObjects').mockReturnValue(
       customObjects as unknown as ReturnType<typeof paymentSDK.ctAPI.client.customObjects>,
     );
+    vi.spyOn(paymentSDK.ctAPI.client, 'paymentMethods').mockReturnValue({
+      get: () => ({ execute: async () => ({ body: { results: [] } }) }),
+    } as unknown as ReturnType<typeof paymentSDK.ctAPI.client.paymentMethods>);
     vi.spyOn(paymentSDK.ctAPI.client, 'customers').mockReturnValue({
       withId: ({ ID }: { ID: string }) => {
         expect(ID).toBe(customerId);
