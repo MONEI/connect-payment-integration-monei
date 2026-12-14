@@ -457,6 +457,7 @@ it('keeps an incoming Pending charge pending on replay and finishes it from the 
     transactionStatus: { state: 'Pending', errors: [] },
   });
   expectCharge('Pending');
+  expect(objects.get(recordKey)?.value).toEqual({ ctPaymentId, state: 'Pending', moneiPaymentId: pspId });
   expect((await renew()).json()).toEqual({
     paymentId: ctPaymentId,
     transactionStatus: { state: 'Pending', errors: [] },
@@ -466,9 +467,56 @@ it('keeps an incoming Pending charge pending on replay and finishes it from the 
   snapshot = { ...snapshot, status: 'SUCCEEDED' };
   expect((await callback()).statusCode).toBe(200);
   expectCharge('Success');
-  expect(objects.get(recordKey)?.value).toEqual({ ctPaymentId, state: 'Completed' });
+  expect(objects.get(recordKey)?.value).toEqual({ ctPaymentId, state: 'Completed', moneiPaymentId: pspId });
   expect(objects.has(saveMarker)).toBe(false);
   expect(postJob).not.toHaveBeenCalled();
+});
+
+it('settles a pending renewal that expires without a callback when Checkout retries', async () => {
+  setRenewalCard('sequence-1');
+  charge.mockImplementationOnce((_sequence, { metadata }) => {
+    snapshot = { ...snapshot, status: 'PENDING', metadata };
+    return HttpResponse.json(snapshot);
+  });
+
+  expect((await renew()).json()).toMatchObject({ transactionStatus: { state: 'Pending' } });
+  snapshot = { ...snapshot, status: 'EXPIRED' };
+
+  expect((await renew()).json()).toMatchObject({ paymentId: ctPaymentId, transactionStatus: { state: 'Failed' } });
+  expectCharge('Failure');
+  expect(objects.get(recordKey)?.value).toEqual({ ctPaymentId, state: 'Failed', moneiPaymentId: pspId });
+  expect(charge).toHaveBeenCalledTimes(1);
+});
+
+it('settles the record of an earlier pending renewal when synchronizing its commercetools payment', async () => {
+  setRenewalCard('sequence-1');
+  charge.mockImplementationOnce((_sequence, { metadata }) => {
+    snapshot = { ...snapshot, status: 'PENDING_PROCESSING', metadata };
+    return HttpResponse.json(snapshot);
+  });
+
+  expect((await renew()).json()).toMatchObject({ transactionStatus: { state: 'Pending' } });
+  snapshot = { ...snapshot, status: 'SUCCEEDED' };
+
+  const synced = await app.inject({
+    method: 'POST',
+    url: `/payments/${ctPaymentId}/sync`,
+    headers: { 'x-session-id': 'shopper' },
+  });
+  expect(synced.json()).toEqual({ status: 'SUCCEEDED', outcome: 'success' });
+  expect(objects.get(recordKey)?.value).toEqual({ ctPaymentId, state: 'Completed', moneiPaymentId: pspId });
+});
+
+it('keeps the same renewal retryable until all four transient MONEI 4xx responses clear', async () => {
+  setRenewalCard('sequence-1');
+  for (const status of [408, 409, 425, 429]) {
+    charge.mockReturnValueOnce(fail(status, 'Temporary rejection'));
+    expect((await renew()).statusCode, `after MONEI returned ${status}`).toBe(500);
+    expect(objects.get(recordKey)?.value).toMatchObject({ ctPaymentId, state: 'charging' });
+    expect(payment?.transactions).toEqual([]);
+  }
+  expect((await renew()).json()).toMatchObject({ paymentId: ctPaymentId, transactionStatus: { state: 'Completed' } });
+  expect(charge.mock.calls.map(([, { orderId }]) => orderId)).toEqual(Array(5).fill(ctPaymentId));
 });
 
 it('returns Failed with the MONEI rejection for an E999 4xx without adding a CT transaction', async () => {
@@ -540,26 +588,29 @@ it('holds one active charge per Checkout transaction, then replays Completed on 
   expect(charge).toHaveBeenCalledTimes(1);
 });
 
-it('retries a charge with the same order id after a 5xx and treats only the duplicate refusal as Pending', async () => {
-  setRenewalCard('sequence-1');
-  charge
-    .mockReturnValueOnce(fail(503, 'General'))
-    .mockReturnValueOnce(fail(400, 'BadRequestError', `The order "${ctPaymentId}" has already been paid`));
+it.each([`The order "${ctPaymentId}" has already been paid`, 'The order is already being processed'])(
+  'retries a charge with the same order id after a 5xx and reports Pending for a 400 with "%s"',
+  async (message) => {
+    setRenewalCard('sequence-1');
+    charge.mockReturnValueOnce(fail(503, 'General')).mockReturnValueOnce(fail(400, 'BadRequestError', message));
 
-  expect((await renew()).statusCode).toBe(500);
-  expect(objects.get(recordKey)?.value).toMatchObject({ ctPaymentId, state: 'charging' });
-  expect((await renew()).json()).toEqual({
-    paymentId: ctPaymentId,
-    transactionStatus: { state: 'Pending', errors: [] },
-  });
-  expect(charge.mock.calls.map(([, { orderId }]) => orderId)).toEqual([ctPaymentId, ctPaymentId]);
-  expect(payment?.transactions).toEqual([]);
-  expect(payment?.interfaceId).toBeUndefined();
+    expect((await renew()).statusCode).toBe(500);
+    expect(objects.get(recordKey)?.value).toMatchObject({ ctPaymentId, state: 'charging' });
+    expect((await renew()).json()).toEqual({
+      paymentId: ctPaymentId,
+      transactionStatus: { state: 'Pending', errors: [] },
+    });
+    expect((await renew()).json()).toMatchObject({ paymentId: ctPaymentId, transactionStatus: { state: 'Pending' } });
+    expect(charge.mock.calls.map(([, { orderId }]) => orderId)).toEqual([ctPaymentId, ctPaymentId]);
+    expect(payment?.transactions).toEqual([]);
+    expect(payment?.interfaceId).toBeUndefined();
 
-  snapshot = { ...snapshot, metadata: { ctPaymentId, recurringCharge: true, checkoutTransactionItemId } };
-  expect((await callback()).statusCode).toBe(200);
-  expectCharge('Success');
-});
+    snapshot = { ...snapshot, metadata: { ctPaymentId, recurringCharge: true, checkoutTransactionItemId } };
+    expect((await callback()).statusCode).toBe(200);
+    expectCharge('Success');
+    expect(objects.get(recordKey)?.value).toEqual({ ctPaymentId, state: 'Completed', moneiPaymentId: pspId });
+  },
+);
 
 it('preserves a final record when a callback wins the race against an earlier Pending response', async () => {
   setRenewalCard('sequence-1');
@@ -574,7 +625,7 @@ it('preserves a final record when a callback wins the race against an earlier Pe
     transactionStatus: { state: 'Completed', errors: [] },
   });
   expectCharge('Success');
-  expect(objects.get(recordKey)?.value).toEqual({ ctPaymentId, state: 'Completed' });
+  expect(objects.get(recordKey)?.value).toEqual({ ctPaymentId, state: 'Completed', moneiPaymentId: pspId });
 });
 
 it('refuses another customer’s card without creating a payment', async () => {

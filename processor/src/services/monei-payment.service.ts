@@ -56,8 +56,8 @@ import {
   SEQUENCE_CONTAINER,
 } from './recurring-payment';
 import {
+  buildRecurringOutcome,
   buildRecurringResponse,
-  mapRecurringStatus,
   readRecurringTransaction,
   RECURRING_TRANSACTION_CONTAINER,
   RecurringOutcome,
@@ -430,14 +430,23 @@ export class MoneiPaymentService extends AbstractPaymentService {
     if (!lease) return buildRecurringResponse('Pending');
 
     try {
-      let record = await readRecurringTransaction(key);
-      if (!record) {
-        const created = await this.startRecurringTransaction(draft, lease);
-        if ('transactionStatus' in created) return created;
-        record = created;
-      }
+      const existing = await readRecurringTransaction(key);
+      const started = existing
+        ? { record: existing, isRetry: true }
+        : await this.startRecurringTransaction(draft, lease);
+      if ('transactionStatus' in started) return started;
+      const { record, isRetry } = started;
       const { value } = record;
-      if (value.state !== 'charging') return buildRecurringResponse(value.state, value.ctPaymentId, value.message);
+      if (value.state !== 'charging') {
+        if (value.state !== 'Pending') return buildRecurringResponse(value.state, value.ctPaymentId, value.message);
+        // Records written before the PSP id was stored may still have it on the CT Payment.
+        const moneiId =
+          value.moneiPaymentId ?? (await this.ctPaymentService.getPayment({ id: value.ctPaymentId })).interfaceId;
+        if (!moneiId) return buildRecurringResponse('Pending', value.ctPaymentId);
+        const result = await this.reconcileRecurringPayment(moneiId, value.ctPaymentId);
+        const settled = await settleRecurringTransaction(key, record, result);
+        return buildRecurringResponse(settled.state, value.ctPaymentId, settled.message);
+      }
 
       const payment = await this.ctPaymentService.getPayment({ id: value.ctPaymentId });
       const cart = await this.ctCartService.getCart({ id: value.cartId });
@@ -449,7 +458,9 @@ export class MoneiPaymentService extends AbstractPaymentService {
       }
       if (!(await holdsLease(lease))) return buildRecurringResponse('Pending', payment.id);
 
-      const result = await this.chargeRecurringPayment(key, value.sequenceId, payment);
+      const result = payment.interfaceId
+        ? await this.reconcileRecurringPayment(payment.interfaceId, payment.id)
+        : await this.chargeRecurringPayment(key, value.sequenceId, payment, { isRetry });
       const settled = await settleRecurringTransaction(key, record, result);
       return buildRecurringResponse(settled.state, payment.id, settled.message);
     } finally {
@@ -499,11 +510,12 @@ export class MoneiPaymentService extends AbstractPaymentService {
     });
     const value = { ctPaymentId: payment.id, state: 'charging', cartId, sequenceId } as const;
     try {
-      return await writeCustomObject(RECURRING_TRANSACTION_CONTAINER, checkoutTransactionItemId, 0, value);
+      const record = await writeCustomObject(RECURRING_TRANSACTION_CONTAINER, checkoutTransactionItemId, 0, value);
+      return { record, isRetry: false };
     } catch (error) {
       if (!isCustomObjectCreateConflict(error)) throw error;
       const record = await readRecurringTransaction(checkoutTransactionItemId);
-      if (record) return record;
+      if (record) return { record, isRetry: true };
       throw error;
     }
   }
@@ -525,6 +537,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
     checkoutTransactionItemId: string,
     sequenceId: string,
     payment: Payment,
+    { isRetry }: { isRetry: boolean },
   ): Promise<RecurringOutcome> {
     const ctPaymentId = payment.id;
     const callbackUrl = this.getCallbackUrl();
@@ -546,21 +559,33 @@ export class MoneiPaymentService extends AbstractPaymentService {
         !(error instanceof ApiException) ||
         error.statusCode < 400 ||
         error.statusCode >= 500 ||
-        error.statusCode === 408
+        [408, 409, 425, 429].includes(error.statusCode)
       )
         throw error;
-      if (error.statusCode === 400 && error.message === `The order "${ctPaymentId}" has already been paid`) {
-        // The first request's callback supplies the real transaction and PSP id.
+      if (error.statusCode === 400 && isRetry) {
+        // An earlier attempt may already own the order id. Its callback can supply the PSP id.
         return { ctPaymentId, state: 'Pending' };
       }
       return { ctPaymentId, state: 'Failed', message: error.message };
     }
 
+    return this.applyRecurringPaymentResult(moneiPayment, ctPaymentId);
+  }
+
+  private async reconcileRecurringPayment(moneiPaymentId: string, ctPaymentId: string): Promise<RecurringOutcome> {
+    const moneiPayment = await this.moneiClient.payments.get(moneiPaymentId, { timeout: MONEI_REQUEST_TIMEOUT_MS });
+    return this.applyRecurringPaymentResult(moneiPayment, ctPaymentId);
+  }
+
+  private async applyRecurringPaymentResult(
+    moneiPayment: MoneiPayment,
+    ctPaymentId: string,
+  ): Promise<RecurringOutcome> {
     const applied = await applyMoneiPaymentToCtPayment(moneiPayment, ctPaymentId);
     if (applied.mismatch) throw new Error('MONEI returned a mismatched recurring payment.');
-    const state = mapRecurringStatus(moneiPayment.status);
-    if (!state) throw new Error('MONEI returned an unexpected recurring payment status.');
-    return { ctPaymentId, state };
+    const outcome = buildRecurringOutcome(ctPaymentId, moneiPayment);
+    if (!outcome) throw new Error('MONEI returned an unexpected recurring payment status.');
+    return outcome;
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -964,6 +989,10 @@ export class MoneiPaymentService extends AbstractPaymentService {
 
     const applied = await applyMoneiPaymentToCtPayment(moneiPayment, ctPaymentId);
     if (applied.mismatch) throw new ErrorGeneral('The payment could not be verified.');
+    const metadata = moneiPayment.metadata as PaymentMetadata | undefined;
+    if (metadata?.recurringCharge === true) {
+      await this.settleRecurringPaymentFromMetadata(moneiPayment, ctPaymentId, metadata.checkoutTransactionItemId);
+    }
 
     const { status } = moneiPayment;
     if (isApproved(status) || (referenceMethod && status === 'PENDING')) return { status, outcome: 'success' };
@@ -980,14 +1009,11 @@ export class MoneiPaymentService extends AbstractPaymentService {
     if (!result.mismatch) {
       const metadata = moneiPayment.metadata as PaymentMetadata | undefined;
       if (metadata?.recurringCharge === true) {
-        const key = metadata.checkoutTransactionItemId;
-        const state = mapRecurringStatus(moneiPayment.status);
-        if (key && state) {
-          const record = await readRecurringTransaction(key);
-          if (record?.value.ctPaymentId === result.payment.id) {
-            await settleRecurringTransaction(key, record, { ctPaymentId: result.payment.id, state });
-          }
-        }
+        await this.settleRecurringPaymentFromMetadata(
+          moneiPayment,
+          result.payment.id,
+          metadata.checkoutTransactionItemId,
+        );
       } else {
         const methodId = await this.saveCardAfterSuccess(moneiPayment, result.payment, metadata);
         if (moneiPayment.status === 'SUCCEEDED' && metadata?.recurringFirstPayment === true) {
@@ -996,6 +1022,17 @@ export class MoneiPaymentService extends AbstractPaymentService {
       }
     }
     return { ctPaymentId: result.payment.id, applied: result.applied };
+  }
+
+  private async settleRecurringPaymentFromMetadata(
+    moneiPayment: MoneiPayment,
+    ctPaymentId: string,
+    key?: string,
+  ): Promise<void> {
+    const outcome = buildRecurringOutcome(ctPaymentId, moneiPayment);
+    if (!key || !outcome) return;
+    const record = await readRecurringTransaction(key);
+    if (record?.value.ctPaymentId === ctPaymentId) await settleRecurringTransaction(key, record, outcome);
   }
 
   private async createRecurringJobAfterSuccess(ctPaymentId: string, methodId?: string): Promise<void> {

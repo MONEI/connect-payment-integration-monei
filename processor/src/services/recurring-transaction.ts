@@ -1,4 +1,4 @@
-import type { PaymentStatus } from '@monei-js/node-sdk';
+import type { Payment, PaymentStatus } from '@monei-js/node-sdk';
 import type { TransactionResponseDTO } from '../dtos/operations/transaction.dto';
 import { isCustomObjectError } from '../libs/ct-errors';
 import { readCustomObject, writeCustomObject } from '../libs/custom-objects';
@@ -7,7 +7,12 @@ export const RECURRING_TRANSACTION_CONTAINER = 'monei-recurring-tx';
 
 type TransactionOutcome = TransactionResponseDTO['transactionStatus']['state'];
 
-export type RecurringOutcome = { ctPaymentId: string; state: TransactionOutcome; message?: string };
+export type RecurringOutcome = {
+  ctPaymentId: string;
+  state: TransactionOutcome;
+  moneiPaymentId?: string;
+  message?: string;
+};
 type RecurringTransaction =
   { ctPaymentId: string; state: 'charging'; cartId: string; sequenceId: string } | RecurringOutcome;
 
@@ -34,7 +39,15 @@ export function buildRecurringResponse(
   };
 }
 
-export function mapRecurringStatus(status: PaymentStatus): TransactionOutcome | undefined {
+export function buildRecurringOutcome(
+  ctPaymentId: string,
+  payment: Pick<Payment, 'id' | 'status'>,
+): RecurringOutcome | undefined {
+  const state = mapRecurringStatus(payment.status);
+  if (state) return { ctPaymentId, state, moneiPaymentId: payment.id };
+}
+
+function mapRecurringStatus(status: PaymentStatus): TransactionOutcome | undefined {
   switch (status) {
     case 'SUCCEEDED':
     case 'PAID_OUT':
@@ -56,7 +69,8 @@ export async function settleRecurringTransaction(
 ): Promise<RecurringOutcome> {
   for (let attempt = 1; ; attempt++) {
     const { value, version } = record;
-    if (value.state === 'Completed' || value.state === 'Failed' || value.state === result.state) return value;
+    if (value.state === 'Completed' || value.state === 'Failed') return value;
+    if (value.state === result.state && (value.moneiPaymentId || !result.moneiPaymentId)) return value;
     try {
       await writeCustomObject(RECURRING_TRANSACTION_CONTAINER, key, version, result);
       return result;
