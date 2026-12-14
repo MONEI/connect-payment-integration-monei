@@ -145,6 +145,11 @@ function operationTransactionActions(payment: Payment, transaction: OperationTra
   return computeTransactionActions({ ...payment, transactions }, transaction);
 }
 
+// MONEI words its duplicate-order refusals differently ("has already been paid", "is already being processed").
+function isDuplicateOrderMessage(message: string): boolean {
+  return /\border\b.*\balready\b/i.test(message);
+}
+
 export class PaymentCreateError extends Error {
   constructor(
     public readonly statusCode: number,
@@ -568,8 +573,8 @@ export class MoneiPaymentService extends AbstractPaymentService {
         [408, 409, 425, 429].includes(error.statusCode)
       )
         throw error;
-      if (error.statusCode === 400 && isRetry) {
-        // An earlier attempt may already own the order id. Its callback can supply the PSP id.
+      if (error.statusCode === 400 && isRetry && isDuplicateOrderMessage(error.message)) {
+        // An earlier attempt already owns the order id. Its callback can supply the PSP id.
         return { ctPaymentId, state: 'Pending' };
       }
       return { ctPaymentId, state: 'Failed', message: error.message };

@@ -656,6 +656,24 @@ it.each([`The order "${ctPaymentId}" has already been paid`, 'The order is alrea
   },
 );
 
+it('fails a retried charge on a definitive 400 after a 429 that created no payment', async () => {
+  setRenewalCard('sequence-1');
+  charge
+    .mockReturnValueOnce(fail(429, 'TooManyRequests'))
+    .mockReturnValueOnce(fail(400, 'BadRequestError', 'E999: Payment method unavailable'));
+
+  expect((await renew()).statusCode).toBe(500);
+  expect(objects.get(recordKey)?.value).toMatchObject({ ctPaymentId, state: 'charging' });
+  expect((await renew()).json()).toEqual({
+    paymentId: ctPaymentId,
+    transactionStatus: {
+      state: 'Failed',
+      errors: [{ code: 'PaymentRejected', message: 'E999: Payment method unavailable' }],
+    },
+  });
+  expect(objects.get(recordKey)?.value).toMatchObject({ ctPaymentId, state: 'Failed' });
+});
+
 it('preserves a final record when a callback wins the race against an earlier Pending response', async () => {
   setRenewalCard('sequence-1');
   charge.mockImplementationOnce(async (_sequence, { metadata }) => {
