@@ -68,7 +68,7 @@ await run(async () => {
         ct.checkout('Find E2E recurring payment job', `/recurring-payment-jobs/key=${id}`),
       );
       if (job) await ifPresent(() =>
-        ct.checkout('Delete E2E recurring payment job', `/recurring-payment-jobs/${job.id}`, 'DELETE'),
+        ct.checkout('Delete E2E recurring payment job', `/recurring-payment-jobs/${job.id}?version=${job.version}`, 'DELETE'),
       );
     }
   }
