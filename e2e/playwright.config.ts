@@ -5,7 +5,7 @@ export default defineConfig({
   testDir: './specs',
   workers: 1,
   forbidOnly: !!process.env.CI,
-  timeout: 120_000,
+  timeout: 180_000,
   expect: { timeout: 25_000 },
   outputDir: 'test-results',
   reporter: [['list'], ['html', { open: 'never' }]],

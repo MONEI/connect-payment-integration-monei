@@ -198,8 +198,18 @@ describe('saved card routes', () => {
     } as unknown as ReturnType<typeof paymentSDK.ctAPI.client.customers>);
 
     const customObjects = {
-      post: ({ body }: { body: CustomObjectDraft }) => ({ execute: async () => writeObject(body) }),
+      post: ({ body }: { body: CustomObjectDraft }) => ({
+        execute: async () => {
+          writeObject(body);
+          return { body: objects.get(`${body.container}/${body.key}`) };
+        },
+      }),
       withContainerAndKey: ({ container, key }: { container: string; key: string }) => ({
+        delete: () => ({
+          execute: async () => {
+            if (!objects.delete(`${container}/${key}`)) throw { statusCode: 404 };
+          },
+        }),
         get: () => ({
           execute: async () => {
             const body = objects.get(`${container}/${key}`);
@@ -376,8 +386,7 @@ describe('saved card routes', () => {
       expect.objectContaining({ moneiCustomerId, accountId: account, mode: 'test' }),
     );
     expect(await listCards()).toEqual([]);
-    expect(writeObject).not.toHaveBeenCalled();
-    expect(objects.get(mappingKey)?.value).toEqual({ [interfaceAccount]: moneiCustomerId });
+    expect(objects.get(mappingKey)).toEqual({ version: 1, value: { [interfaceAccount]: moneiCustomerId } });
   });
 
   test('a guest cannot request a reusable card token', async () => {

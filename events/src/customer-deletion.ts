@@ -161,6 +161,16 @@ export class CustomerDeletion {
       ) {
         return;
       }
+      // A retry can still find the card if the sequence mapping could not be removed.
+      try {
+        await this.ct
+          .customObjects()
+          .withContainerAndKey({ container: 'monei-sequences', key: method.id })
+          .delete()
+          .execute();
+      } catch (error) {
+        if (statusCode(error) !== 404) throw error;
+      }
       try {
         await resource.delete({ queryArgs: { version: method.version } }).execute();
         return;

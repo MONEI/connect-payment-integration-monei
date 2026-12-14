@@ -3,7 +3,7 @@ import { profiles, runId } from './api.mjs';
 
 const storefrontUrl = 'http://127.0.0.1:18300';
 
-export async function createCheckout(ct, { productId, customerId, address }, profile, name) {
+export async function createCheckout(ct, { productId, customerId, address }, profile, name, { recurrencePolicyId } = {}) {
   const { processorUrl, methods } = profiles[profile];
   const identity = `${runId()}-${profile}`;
   const shopperAddress = profile === 'hosted'
@@ -17,14 +17,24 @@ export async function createCheckout(ct, { productId, customerId, address }, pro
     ...(profile === 'sale' ? { customerId } : { anonymousId: identity }),
     shippingAddress: shopperAddress,
     billingAddress: shopperAddress,
-    lineItems: [{ productId, variantId: 1, quantity: profile === 'hosted' ? 2 : 1 }],
+    ...(recurrencePolicyId ? {
+      customLineItems: [{
+        name: { en: 'MONEI E2E recurring purchase' },
+        slug: 'monei-e2e-recurring',
+        money: { centAmount: 100, currencyCode: 'EUR' },
+        quantity: 1,
+        recurrenceInfo: {
+          recurrencePolicy: { typeId: 'recurrence-policy', id: recurrencePolicyId },
+        },
+      }],
+    } : { lineItems: [{ productId, variantId: 1, quantity: profile === 'hosted' ? 2 : 1 }] }),
   });
   const merchantReturnUrl = new URL(storefrontUrl);
   if (profile !== 'auth') merchantReturnUrl.searchParams.set('cartId', cart.id);
   const sessionId = await createSession(ct.session, {
     cartId: cart.id,
     processorUrl,
-    allowedPaymentMethods: methods,
+    allowedPaymentMethods: recurrencePolicyId ? ['card'] : methods,
     merchantReturnUrl: merchantReturnUrl.href,
   });
   return { cartId: cart.id, sessionId, processorUrl };

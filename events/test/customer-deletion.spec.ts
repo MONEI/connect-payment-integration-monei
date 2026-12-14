@@ -37,6 +37,10 @@ const server = setupServer(
   }),
   http.delete(`${moneiCustomers}/:id`, ({ params }) => remoteDelete(String(params.id))),
   http.get(`${ct}/payment-methods`, () => HttpResponse.json({ results: [] })),
+  http.delete(
+    `${ct}/custom-objects/monei-sequences/:id`,
+    () => new HttpResponse(null, { status: 404 }),
+  ),
 );
 
 let app: ReturnType<typeof buildApp>;
@@ -141,7 +145,17 @@ it('deletes only the customer’s PaymentMethods for this payment interface and 
       interfaceAccount: account,
     },
   ];
+  const sequences = new Set(methods.map(({ id }) => id));
   server.use(
+    http.delete(`${ct}/custom-objects/monei-sequences/:id`, ({ params }) => {
+      const key = String(params.id);
+      if (!sequences.delete(key)) return HttpResponse.json({}, { status: 404 });
+      return HttpResponse.json({
+        container: 'monei-sequences',
+        key,
+        value: { sequenceId: 'sequence' },
+      });
+    }),
     http.get(`${ct}/payment-methods`, () => HttpResponse.json({ results: methods })),
     http.delete(`${ct}/payment-methods/:id`, ({ params }) => {
       const index = methods.findIndex((method) => method.id === params.id);
@@ -157,6 +171,7 @@ it('deletes only the customer’s PaymentMethods for this payment interface and 
     'another-mode',
     'another-customer',
   ]);
+  expect([...sequences]).toEqual(['another-interface', 'another-mode', 'another-customer']);
 });
 
 const savedCard = {

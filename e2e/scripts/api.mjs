@@ -2,6 +2,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 export const generatedDir = new URL('../.generated/', import.meta.url);
 export const eventsUrl = 'http://127.0.0.1:18383/events';
+const processorTimeoutMs = 60_000;
 
 export const profiles = {
   sale: {
@@ -79,7 +80,7 @@ export class HttpError extends Error {
   }
 }
 
-async function jsonRequest(operation, url, { method = 'GET', headers = {}, body } = {}) {
+async function jsonRequest(operation, url, { method = 'GET', headers = {}, body, timeoutMs = 20_000 } = {}) {
   let response;
   try {
     response = await fetch(url, {
@@ -87,7 +88,7 @@ async function jsonRequest(operation, url, { method = 'GET', headers = {}, body 
       headers,
       body,
       redirect: 'error',
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new Error(`${operation} could not reach the API.`);
@@ -102,10 +103,10 @@ async function jsonRequest(operation, url, { method = 'GET', headers = {}, body 
   }
 }
 
-function request(operation, url, { authorization, method = 'GET', body }) {
+function request(operation, url, { authorization, method = 'GET', body, timeoutMs }) {
   const headers = { Authorization: authorization, 'User-Agent': 'commercetools-monei-e2e' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  return jsonRequest(operation, url, { method, headers, body: JSON.stringify(body) });
+  return jsonRequest(operation, url, { method, headers, body: JSON.stringify(body), timeoutMs });
 }
 
 export function monei(operation, path, method = 'GET', body, profile = 'auth') {
@@ -143,6 +144,15 @@ export async function commercetools() {
   return {
     platform: (operation, path, method = 'GET', body) =>
       request(operation, new URL(projectPath + path, CTP_API_URL), { authorization, method, body }),
+    checkout: (operation, path, method = 'GET') =>
+      request(operation, `https://checkout.${CTP_REGION}.commercetools.com${projectPath}${path}`, { authorization, method }),
+    createTransaction: (processorUrl, draft) =>
+      request('Create test Checkout transaction', `${processorUrl}/operations/transactions`, {
+        authorization,
+        method: 'POST',
+        body: draft,
+        timeoutMs: processorTimeoutMs,
+      }),
     paymentIntent: (processorUrl, paymentId, action) =>
       request(
         'Modify test payment intent',
@@ -151,6 +161,7 @@ export async function commercetools() {
           authorization,
           method: 'POST',
           body: { actions: [action] },
+          timeoutMs: processorTimeoutMs,
         },
       ),
     session: (draft) =>
