@@ -287,9 +287,9 @@ function setRecurringCart() {
   };
 }
 
-function setRenewalCard(sequence?: string) {
+function setRenewalCard(sequenceId?: string, frequency?: number) {
   savedCard = cardDraft;
-  if (sequence) objects.set(sequenceKey, { version: 1, value: { sequenceId: sequence } });
+  if (sequenceId) objects.set(sequenceKey, { version: 1, value: { sequenceId, frequency } });
 }
 
 function pay(payload: Partial<{ storedPaymentMethodId: string; storePaymentMethod: boolean }> = {}) {
@@ -344,7 +344,7 @@ function expectCharge(state: 'Success' | 'Pending' | 'Failure') {
 it('uses SALE for the recurring first payment under AUTH, saves the card, and creates a keyed job after success', async () => {
   setRecurringCart();
   postJob.mockImplementationOnce((body) => {
-    expect(objects.get(sequenceKey)?.value).toEqual({ sequenceId: 'new-sequence' });
+    expect(objects.get(sequenceKey)?.value).toEqual({ sequenceId: 'new-sequence', frequency: 14 });
     expect(body).toEqual({
       key: 'c0a00000-0000-4000-8000-000000000004',
       originPayment: { typeId: 'payment', id: ctPaymentId },
@@ -423,23 +423,27 @@ it('returns 500 if the Checkout job POST fails and no job can be found', async (
   expect(objects.has(jobMarker)).toBe(false);
 });
 
-it('reuses the sequence for a second recurring cart without replacing the mapping', async () => {
+it('reuses a saved card sequence whose minimum is shorter than the new cart interval', async () => {
   setRecurringCart();
-  setRenewalCard('original-sequence');
+  setRenewalCard('original-sequence', 7);
 
   expect((await pay({ storedPaymentMethodId: methodId })).statusCode).toBe(200);
   expect(create.mock.calls[0][0]).toHaveProperty('paymentToken', 'example-saved-token');
   expect(create.mock.calls[0][0]).not.toHaveProperty('sequence');
   expect((await callback()).statusCode).toBe(200);
-  expect(objects.get(sequenceKey)).toEqual({ version: 1, value: { sequenceId: 'original-sequence' } });
+  expect(objects.get(sequenceKey)).toEqual({ version: 1, value: { sequenceId: 'original-sequence', frequency: 7 } });
   expect(postJob).toHaveBeenCalledWith(
     expect.objectContaining({ paymentMethod: { typeId: 'payment-method', id: methodId } }),
   );
 });
 
-it('sends an old saved card token together with a new sequence', async () => {
+it('sends a saved token with a shorter sequence and replaces the mapping before creating the job', async () => {
   setRecurringCart();
-  setRenewalCard();
+  setRenewalCard('original-sequence', 28);
+  postJob.mockImplementationOnce(() => {
+    expect(objects.get(sequenceKey)).toEqual({ version: 2, value: { sequenceId: 'new-sequence', frequency: 14 } });
+    return HttpResponse.json({ id: 'checkout-job' }, { status: 201 });
+  });
 
   expect((await pay({ storedPaymentMethodId: methodId })).statusCode).toBe(200);
   expect(create.mock.calls[0][0]).toMatchObject({
@@ -447,7 +451,37 @@ it('sends an old saved card token together with a new sequence', async () => {
     sequence: { type: 'recurring', recurring: { frequency: 14 } },
   });
   expect((await callback()).statusCode).toBe(200);
-  expect(objects.get(sequenceKey)?.value).toEqual({ sequenceId: 'new-sequence' });
+  expect(objects.get(jobMarker)?.value).toEqual({ jobId: 'checkout-job' });
+});
+
+it('replaces an older mapping with a one-day minimum when its frequency is unknown', async () => {
+  setRecurringCart();
+  setRenewalCard('old-sequence');
+
+  expect((await pay({ storedPaymentMethodId: methodId })).statusCode).toBe(200);
+  expect(create.mock.calls[0][0]).toMatchObject({
+    paymentToken: 'example-saved-token',
+    sequence: { type: 'recurring', recurring: { frequency: 1 } },
+  });
+  expect((await callback()).statusCode).toBe(200);
+  expect(objects.get(sequenceKey)).toEqual({ version: 2, value: { sequenceId: 'new-sequence', frequency: 1 } });
+});
+
+it('keeps the shorter sequence when a different checkout updates the mapping during a callback', async () => {
+  setRecurringCart();
+  setRenewalCard('original-sequence', 28);
+  storeObject.mockImplementation((draft) => {
+    if (draft.container === 'monei-sequences' && draft.key === methodId && draft.version === 1) {
+      objects.set(sequenceKey, { version: 2, value: { sequenceId: 'weekly-sequence', frequency: 7 } });
+      return fail(409, 'ConcurrentModification');
+    }
+    return writeObject(draft);
+  });
+
+  expect((await pay({ storedPaymentMethodId: methodId })).statusCode).toBe(200);
+  expect((await callback()).statusCode).toBe(200);
+  expect(objects.get(sequenceKey)).toEqual({ version: 2, value: { sequenceId: 'weekly-sequence', frequency: 7 } });
+  expect(objects.get(jobMarker)?.value).toEqual({ jobId: 'checkout-job' });
 });
 
 it('keeps an incoming Pending charge pending on replay and finishes it from the callback without running either success hook', async () => {

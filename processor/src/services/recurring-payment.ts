@@ -1,15 +1,37 @@
 import { Cart, ErrorInvalidOperation } from '@commercetools/connect-payments-sdk';
 import type { RecurrencePolicySchedule } from '@commercetools/platform-sdk';
-import type { PaymentSequence } from '@monei-js/node-sdk';
 import { getConfig } from '../config/config';
-import { hasStatusCode } from '../libs/ct-errors';
-import { readCustomObject } from '../libs/custom-objects';
+import { hasStatusCode, isCustomObjectCreateConflict } from '../libs/ct-errors';
+import { readCustomObject, writeCustomObject } from '../libs/custom-objects';
 import { paymentSDK } from '../payment-sdk';
 
 export const SEQUENCE_CONTAINER = 'monei-sequences';
 
-export async function readSequence(paymentMethodId: string): Promise<string | undefined> {
-  return (await readCustomObject<{ sequenceId: string }>(SEQUENCE_CONTAINER, paymentMethodId))?.value.sequenceId;
+type CardSequence = { sequenceId: string; frequency?: number };
+
+export async function readSequence(paymentMethodId: string): Promise<CardSequence | undefined> {
+  return (await readCustomObject<CardSequence>(SEQUENCE_CONTAINER, paymentMethodId))?.value;
+}
+
+export async function saveSequence(paymentMethodId: string, sequence: CardSequence): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    const current = await readCustomObject<CardSequence>(SEQUENCE_CONTAINER, paymentMethodId);
+    if (current) {
+      const { frequency } = sequence;
+      const currentFrequency = current.value.frequency;
+      if (frequency === undefined || (currentFrequency !== undefined && currentFrequency <= frequency)) return;
+      if (currentFrequency === undefined && frequency !== 1) {
+        throw new Error('The saved card needs a sequence with a one-day minimum to serve its existing orders.');
+      }
+    }
+
+    try {
+      await writeCustomObject(SEQUENCE_CONTAINER, paymentMethodId, current?.version ?? 0, sequence);
+      return;
+    } catch (error) {
+      if (attempt >= 3 || !isCustomObjectCreateConflict(error)) throw error;
+    }
+  }
 }
 
 export async function deleteSequence(paymentMethodId: string): Promise<void> {
@@ -39,7 +61,7 @@ function getScheduleDays(schedule: RecurrencePolicySchedule): number {
   }
 }
 
-export function buildRecurringSequence(cart: Cart): PaymentSequence {
+export function getRecurringFrequency(cart: Cart): number {
   const policies = [...cart.lineItems, ...cart.customLineItems].flatMap(({ recurrenceInfo }) =>
     recurrenceInfo ? [recurrenceInfo.recurrencePolicy] : [],
   );
@@ -51,7 +73,7 @@ export function buildRecurringSequence(cart: Cart): PaymentSequence {
   if (!Number.isSafeInteger(frequency) || frequency < 1) {
     throw new ErrorInvalidOperation('The cart has no valid recurrence interval.');
   }
-  return { type: 'recurring', recurring: { frequency } };
+  return frequency;
 }
 
 export async function getRecurringJobByKey(key: string): Promise<{ id: string } | undefined> {

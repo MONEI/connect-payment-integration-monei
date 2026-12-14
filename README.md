@@ -94,9 +94,11 @@ When a shopper is deleted in commercetools, the events app deletes the linked MO
 
 ## Recurring payments
 
-Enable commercetools Checkout and set `STORED_PAYMENT_METHODS_ENABLED=true`. A signed-in shopper pays for a recurring cart with a card. The first payment saves the card even when the shopper leaves the save option unchecked. The connector starts a MONEI sequence using the cart's recurrence policy, or reuses the saved card's existing sequence. For calendar months, it uses 28 days per month as MONEI's minimum interval so shorter months can renew on schedule.
+Enable commercetools Checkout and set `STORED_PAYMENT_METHODS_ENABLED=true`. A signed-in shopper pays for a recurring cart with a card. The connector charges the first payment as a `SALE` even when the deployment uses `AUTH` for ordinary card payments. It saves the card even when the shopper leaves the save option unchecked.
 
-After the first payment succeeds, the signed callback creates a Checkout recurring payment job keyed by the origin payment ID. Checkout schedules renewals and sends them to `POST /operations/transactions`. The processor charges the saved card as a `SALE` and records the outcome against the Checkout transaction item ID so retries can replay it.
+Checkout identifies a renewal by its cart and saved card. Each card's mapping stores a MONEI sequence ID and its minimum interval in days. The connector reuses the sequence if its minimum fits the new cart's recurrence policy. If the cart renews sooner, the connector sends the saved token with a new sequence and switches the mapping to the shorter interval after the payment succeeds. For calendar months, it uses 28 days per month so shorter months can renew on schedule. If an older mapping has no recorded interval, the next recurring checkout on that card adopts a one-day minimum that also fits its existing orders.
+
+After the first payment succeeds, the signed callback creates a Checkout recurring payment job keyed by the origin payment ID. Checkout schedules renewals and sends them to `POST /operations/transactions`. The processor charges the saved card as a `SALE` and records the outcome against the Checkout transaction item ID. On retry it replays a final result or checks MONEI for the current status of a pending payment with a known MONEI payment ID.
 
 ## Signed callbacks
 

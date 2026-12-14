@@ -49,10 +49,11 @@ import { AbstractPaymentService } from './abstract-payment.service';
 import { applyMoneiPayment, applyMoneiPaymentToCtPayment } from './apply-monei-payment';
 import { CustomerService } from './customer.service';
 import {
-  buildRecurringSequence,
   deleteSequence,
+  getRecurringFrequency,
   getRecurringJobByKey,
   readSequence,
+  saveSequence,
   SEQUENCE_CONTAINER,
 } from './recurring-payment';
 import {
@@ -88,6 +89,7 @@ const HOOK_MARKER_CONTAINER = 'monei-hooks';
 type PaymentMetadata = {
   saveCard?: boolean;
   recurringFirstPayment?: boolean;
+  recurringFrequency?: number;
   storedPaymentMethodId?: string;
   recurringCharge?: boolean;
   checkoutTransactionItemId?: string;
@@ -499,8 +501,8 @@ export class MoneiPaymentService extends AbstractPaymentService {
     if (!method.token?.value || method.paymentMethodStatus !== 'Active') {
       return buildRecurringResponse('Failed', undefined, 'The saved card is unavailable.');
     }
-    const sequenceId = await readSequence(method.id);
-    if (!sequenceId)
+    const sequence = await readSequence(method.id);
+    if (!sequence)
       return buildRecurringResponse('Failed', undefined, 'The saved card has no recurring payment sequence.');
     if (!(await holdsLease(lease))) return buildRecurringResponse('Pending');
 
@@ -512,7 +514,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
       paymentMethodInfo: { paymentInterface: MONEI_PAYMENT_INTERFACE, method: PaymentMethodType.CARD },
       customer: { typeId: 'customer', id: customerId },
     });
-    const value = { ctPaymentId: payment.id, state: 'charging', cartId, sequenceId } as const;
+    const value = { ctPaymentId: payment.id, state: 'charging', cartId, sequenceId: sequence.sequenceId } as const;
     try {
       const record = await writeCustomObject(RECURRING_TRANSACTION_CONTAINER, checkoutTransactionItemId, 0, value);
       return { record, isRetry: false };
@@ -642,18 +644,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
           }
         }
       }
-      const sequence =
-        isRecurring && !(storedPaymentMethodId && (await readSequence(storedPaymentMethodId)))
-          ? buildRecurringSequence(
-              await this.ctCartService.getCart({
-                id: cartId,
-                expand: [
-                  'lineItems[*].recurrenceInfo.recurrencePolicy',
-                  'customLineItems[*].recurrenceInfo.recurrencePolicy',
-                ],
-              }),
-            )
-          : undefined;
+      const frequency = isRecurring ? await this.selectRecurringFrequency(cartId, storedPaymentMethodId) : undefined;
       await this.guardCartPayments(ctCart, moneiOptions);
 
       const amountPlanned = await this.ctCartService.getPaymentAmount({ cart: ctCart }).catch((error: unknown) => {
@@ -693,8 +684,11 @@ export class MoneiPaymentService extends AbstractPaymentService {
       });
       const moneiRequest: MoneiCreatePaymentRequest = {
         ...request,
-        ...(sequence && { sequence }),
-        metadata: { ...request.metadata, ...(isRecurring && { recurringFirstPayment: true, storedPaymentMethodId }) },
+        ...(frequency !== undefined && { sequence: { type: 'recurring', recurring: { frequency } } }),
+        metadata: {
+          ...request.metadata,
+          ...(isRecurring && { recurringFirstPayment: true, storedPaymentMethodId, recurringFrequency: frequency }),
+        },
       };
       const type = transactionType === 'AUTH' ? 'Authorization' : 'Charge';
       const refusal = new PaymentCreateError(400, 'refused', 'The payment was refused. Try another payment method.');
@@ -779,6 +773,21 @@ export class MoneiPaymentService extends AbstractPaymentService {
         log.error('Could not release the cart payment lease', { cartId });
       }
     }
+  }
+
+  private async selectRecurringFrequency(cartId: string, storedPaymentMethodId?: string): Promise<number | undefined> {
+    const [cart, existing] = await Promise.all([
+      this.ctCartService.getCart({
+        id: cartId,
+        expand: ['lineItems[*].recurrenceInfo.recurrencePolicy', 'customLineItems[*].recurrenceInfo.recurrencePolicy'],
+      }),
+      storedPaymentMethodId ? readSequence(storedPaymentMethodId) : undefined,
+    ]);
+    const frequency = getRecurringFrequency(cart);
+    if (!existing) return frequency;
+    // One day is compatible with every order that can already use an older, unmeasured mapping.
+    if (existing.frequency === undefined) return 1;
+    if (existing.frequency > frequency) return frequency;
   }
 
   private async createMoneiPayment(
@@ -1138,9 +1147,13 @@ export class MoneiPaymentService extends AbstractPaymentService {
         });
         methodId = saved.id;
       }
-      if (isRecurring && methodId && !(await readSequence(methodId))) {
-        if (!sequenceId) throw new Error('MONEI did not return a recurring payment sequence.');
-        await createCustomObject(SEQUENCE_CONTAINER, methodId, { sequenceId });
+      if (isRecurring && methodId) {
+        const frequency = metadata.recurringFrequency;
+        if (sequenceId) {
+          await saveSequence(methodId, { sequenceId, frequency });
+        } else if (frequency !== undefined || !(await readSequence(methodId))) {
+          throw new Error('MONEI did not return a recurring payment sequence.');
+        }
       }
       await createCustomObject(HOOK_MARKER_CONTAINER, key, {
         done: true,
