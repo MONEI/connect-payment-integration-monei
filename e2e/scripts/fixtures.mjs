@@ -25,7 +25,6 @@ export async function createCheckout(ct, { productId, customerId, address }, pro
         quantity: 1,
         recurrenceInfo: {
           recurrencePolicy: { typeId: 'recurrence-policy', id: recurrencePolicyId },
-          priceSelectionMode: 'Fixed',
         },
       }],
     } : { lineItems: [{ productId, variantId: 1, quantity: profile === 'hosted' ? 2 : 1 }] }),
