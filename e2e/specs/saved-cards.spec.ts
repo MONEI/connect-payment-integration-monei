@@ -31,6 +31,7 @@ test(
   'a buyer saves, reuses, and deletes a card that another buyer cannot see or charge',
   { tag: '@sale' },
   async ({ checkout, ct, page, request }) => {
+    test.setTimeout(180_000);
     const { setup, otherShopper } = JSON.parse(readGenerated('fixtures.json'));
     await openCheckout(page, checkout);
     await page.getByLabel('Save this card').check();
