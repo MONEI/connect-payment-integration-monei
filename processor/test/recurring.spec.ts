@@ -301,6 +301,10 @@ function pay(payload: Partial<{ storedPaymentMethodId: string; storePaymentMetho
   });
 }
 
+function getPaymentConfig() {
+  return app.inject({ method: 'GET', url: '/operations/config', headers: { 'x-session-id': 'shopper' } });
+}
+
 function renew() {
   return app.inject({
     method: 'POST',
@@ -337,7 +341,7 @@ function expectCharge(state: 'Success' | 'Pending' | 'Failure') {
   });
 }
 
-it('starts a sequence at the policy interval, saves the card without a checkbox, and POSTs one job with the origin id as its key', async () => {
+it('uses SALE for the recurring first payment under AUTH, saves the card, and creates a keyed job after success', async () => {
   setRecurringCart();
   postJob.mockImplementationOnce((body) => {
     expect(objects.get(sequenceKey)?.value).toEqual({ sequenceId: 'new-sequence' });
@@ -351,8 +355,10 @@ it('starts a sequence at the policy interval, saves the card without a checkbox,
     return HttpResponse.json(job, { status: 201 });
   });
 
+  expect((await getPaymentConfig()).json()).toMatchObject({ methods: [{ method: 'card', transactionType: 'SALE' }] });
   expect((await pay()).statusCode).toBe(200);
   expect(create.mock.calls[0][0]).toMatchObject({
+    transactionType: 'SALE',
     sequence: { type: 'recurring', recurring: { frequency: 14 } },
     generatePaymentToken: true,
     customerId: 'monei-customer',
@@ -366,8 +372,12 @@ it('starts a sequence at the policy interval, saves the card without a checkbox,
   expect(postJob).toHaveBeenCalledTimes(1);
 });
 
-it('creates an ordinary card payment without recurring parameters or a forced save', async () => {
+it('keeps AUTH for an ordinary card payment without recurring parameters or a forced save', async () => {
+  expect((await getPaymentConfig()).json()).toMatchObject({
+    methods: expect.arrayContaining([expect.objectContaining({ method: 'card', transactionType: 'AUTH' })]),
+  });
   expect((await pay()).statusCode).toBe(200);
+  expect(create.mock.calls[0][0]).toHaveProperty('transactionType', 'AUTH');
   expect(create.mock.calls[0][0]).not.toHaveProperty('sequence');
   expect(create.mock.calls[0][0]).not.toHaveProperty('generatePaymentToken');
 });

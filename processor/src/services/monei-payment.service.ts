@@ -106,6 +106,10 @@ type OperationTransaction = Pick<Transaction, 'type' | 'state'> & {
   amount: AmountSchemaDTO;
 };
 
+function getMoneiTransactionType(method: string, { isRecurring }: { isRecurring: boolean }): 'SALE' | 'AUTH' {
+  return isRecurring || SALE_ONLY_METHODS.has(method) ? 'SALE' : getConfig().moneiTransactionType;
+}
+
 function successfulAmount(payment: Payment, type: Transaction['type']): number {
   return payment.transactions
     .filter((row) => row.type === type && row.state === 'Success')
@@ -237,7 +241,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
         .map(([method, mode]) => ({
           method,
           mode,
-          transactionType: SALE_ONLY_METHODS.has(method) ? 'SALE' : config.moneiTransactionType,
+          transactionType: getMoneiTransactionType(method, { isRecurring }),
         })),
       storedPaymentMethodsConfig: {
         isEnabled:
@@ -669,7 +673,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
         paymentId: ctPayment.id,
       });
 
-      const transactionType = SALE_ONLY_METHODS.has(data.method) ? 'SALE' : config.moneiTransactionType;
+      const transactionType = getMoneiTransactionType(data.method, { isRecurring });
       const moneiCustomerId = customerId
         ? await this.customerService.getOrCreateCustomerId(
             customerId,
