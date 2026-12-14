@@ -30,6 +30,11 @@ type Ct = {
     method?: string,
     body?: unknown,
   ): Promise<T>;
+  checkout<T>(label: string, path: string, method?: string): Promise<T>;
+  createTransaction(
+    processorUrl: string,
+    draft: { type: 'Recurring'; cartId: string; checkoutTransactionItemId: string; paymentMethodId: string },
+  ): Promise<{ paymentId: string; transactionStatus: { state: string; errors: { code: string; message: string }[] } }>;
   paymentIntent(
     processorUrl: string,
     paymentId: string,

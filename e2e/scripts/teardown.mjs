@@ -23,7 +23,7 @@ await run(async () => {
     );
 
   const customers = (await Promise.all(
-    ['', '-other', '-linked', '-deleted'].map((suffix) => get(`/customers/key=${prefix}${suffix}`)),
+    ['', '-other', '-linked', '-deleted', '-recurring'].map((suffix) => get(`/customers/key=${prefix}${suffix}`)),
   )).filter(Boolean);
   const guestProfiles = ['auth', 'hosted'];
   const anonymous = guestProfiles.map((profile) => `anonymousId=${JSON.stringify(`${prefix}-${profile}`)}`);
@@ -54,7 +54,24 @@ await run(async () => {
   const keys = [prefix, ...Object.keys(profiles).map((profile) => `${prefix}-${profile}`)];
   keys.push(...customerIds);
   for (const cart of carts) keys.push(cart.id, `cart-${cart.id}`);
-  for (const { id } of payments) keys.push(`payment-${id}`, `hook-${id}-save-card`, `${id}-save-card`);
+  for (const { id, key } of payments) {
+    keys.push(`payment-${id}`, `hook-${id}-save-card`, `${id}-save-card`, `hook-${id}-recurring-job`, `${id}-recurring-job`);
+    if (key?.startsWith('monei-rtx-')) {
+      const checkoutTransactionItemId = key.slice('monei-rtx-'.length);
+      keys.push(checkoutTransactionItemId, `rtx-${checkoutTransactionItemId}`);
+    }
+  }
+  for (const customerId of customerIds) keys.push(`hook-${customerId}-save-card`);
+  for (const cart of carts.filter(({ key }) => key === `${prefix}-sale-recurring-origin`)) {
+    for (const { id } of cart.paymentInfo?.payments ?? []) {
+      const job = await ifPresent(() =>
+        ct.checkout('Find E2E recurring payment job', `/recurring-payment-jobs/key=${id}`),
+      );
+      if (job) await ifPresent(() =>
+        ct.checkout('Delete E2E recurring payment job', `/recurring-payment-jobs/${job.id}`, 'DELETE'),
+      );
+    }
+  }
 
   const objects = [];
   const where = `key in (${keys.map((key) => JSON.stringify(key)).join(',')})`;
@@ -91,7 +108,12 @@ await run(async () => {
       'payment-methods',
       `customer(id in (${buyerIds.join(',')})) and paymentInterface="monei" and interfaceAccount="${account}:test"`,
     );
-    for (const card of savedCards) await remove('saved card', `/payment-methods/${card.id}`, card);
+    for (const card of savedCards) {
+      const path = `/custom-objects/monei-sequences/${card.id}`;
+      const sequence = await get(path);
+      if (sequence) await remove('sequence mapping', path, sequence);
+      await remove('saved card', `/payment-methods/${card.id}`, card);
+    }
   }
 
   // Close open sandbox payments before deleting their CT references and customers.
@@ -136,6 +158,8 @@ await run(async () => {
     }
     await remove('product', path, product);
   }
+  const policy = await get(`/recurrence-policies/key=${prefix}-daily`);
+  if (policy) await remove('recurrence policy', `/recurrence-policies/${policy.id}`, policy);
   const productType = await get(`/product-types/key=${prefix}`);
   if (productType) await remove('product type', `/product-types/${productType.id}`, productType);
   console.log('Removed this run’s commercetools fixtures and MONEI sandbox customers.');

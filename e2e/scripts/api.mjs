@@ -143,6 +143,14 @@ export async function commercetools() {
   return {
     platform: (operation, path, method = 'GET', body) =>
       request(operation, new URL(projectPath + path, CTP_API_URL), { authorization, method, body }),
+    checkout: (operation, path, method = 'GET') =>
+      request(operation, `https://checkout.${CTP_REGION}.commercetools.com${projectPath}${path}`, { authorization, method }),
+    createTransaction: (processorUrl, draft) =>
+      request('Create test Checkout transaction', `${processorUrl}/operations/transactions`, {
+        authorization,
+        method: 'POST',
+        body: draft,
+      }),
     paymentIntent: (processorUrl, paymentId, action) =>
       request(
         'Modify test payment intent',
