@@ -16,7 +16,6 @@ test(
   'a recurring cart starts a Checkout job and the processor charges its saved card for a renewal',
   { tag: '@sale' },
   async ({ ct, page }) => {
-    test.setTimeout(180_000);
     const { setup } = JSON.parse(readGenerated('fixtures.json'));
     const key = `${runId()}-recurring`;
     const address = { ...setup.address, email: `${key}@example.com` };

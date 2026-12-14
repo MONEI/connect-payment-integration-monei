@@ -2,6 +2,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 export const generatedDir = new URL('../.generated/', import.meta.url);
 export const eventsUrl = 'http://127.0.0.1:18383/events';
+const processorTimeoutMs = 60_000;
 
 export const profiles = {
   sale: {
@@ -150,7 +151,7 @@ export async function commercetools() {
         authorization,
         method: 'POST',
         body: draft,
-        timeoutMs: 60_000,
+        timeoutMs: processorTimeoutMs,
       }),
     paymentIntent: (processorUrl, paymentId, action) =>
       request(
@@ -160,6 +161,7 @@ export async function commercetools() {
           authorization,
           method: 'POST',
           body: { actions: [action] },
+          timeoutMs: processorTimeoutMs,
         },
       ),
     session: (draft) =>
