@@ -506,7 +506,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
     if (!method.token?.value || method.paymentMethodStatus !== 'Active') {
       return buildRecurringResponse('Failed', undefined, 'The saved card is unavailable.');
     }
-    const sequence = await readSequence(method.id);
+    const sequence = await readSequence(method.id, amountPlanned.currencyCode);
     if (!sequence)
       return buildRecurringResponse('Failed', undefined, 'The saved card has no recurring payment sequence.');
     if (!(await holdsLease(lease))) return buildRecurringResponse('Pending');
@@ -649,7 +649,9 @@ export class MoneiPaymentService extends AbstractPaymentService {
           }
         }
       }
-      const frequency = isRecurring ? await this.selectRecurringFrequency(cartId, storedPaymentMethodId) : undefined;
+      const frequency = isRecurring
+        ? await this.selectRecurringFrequency(cartId, ctCart.totalPrice.currencyCode, storedPaymentMethodId)
+        : undefined;
       await this.guardCartPayments(ctCart, moneiOptions);
 
       const amountPlanned = await this.ctCartService.getPaymentAmount({ cart: ctCart }).catch((error: unknown) => {
@@ -780,13 +782,17 @@ export class MoneiPaymentService extends AbstractPaymentService {
     }
   }
 
-  private async selectRecurringFrequency(cartId: string, storedPaymentMethodId?: string): Promise<number | undefined> {
+  private async selectRecurringFrequency(
+    cartId: string,
+    currency: string,
+    storedPaymentMethodId?: string,
+  ): Promise<number | undefined> {
     const [cart, existing] = await Promise.all([
       this.ctCartService.getCart({
         id: cartId,
         expand: ['lineItems[*].recurrenceInfo.recurrencePolicy', 'customLineItems[*].recurrenceInfo.recurrencePolicy'],
       }),
-      storedPaymentMethodId ? readSequence(storedPaymentMethodId) : undefined,
+      storedPaymentMethodId ? readSequence(storedPaymentMethodId, currency) : undefined,
     ]);
     const frequency = getRecurringFrequency(cart);
     if (!existing) return frequency;
@@ -1035,7 +1041,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
       } else {
         const methodId = await this.saveCardAfterSuccess(moneiPayment, result.payment, metadata);
         if (moneiPayment.status === 'SUCCEEDED' && metadata?.recurringFirstPayment === true) {
-          await this.createRecurringJobAfterSuccess(result.payment.id, methodId);
+          await this.createRecurringJobAfterSuccess(result.payment, methodId);
         }
       }
     }
@@ -1053,7 +1059,8 @@ export class MoneiPaymentService extends AbstractPaymentService {
     if (record?.value.ctPaymentId === ctPaymentId) await settleRecurringTransaction(key, record, outcome);
   }
 
-  private async createRecurringJobAfterSuccess(ctPaymentId: string, methodId?: string): Promise<void> {
+  private async createRecurringJobAfterSuccess(payment: Payment, methodId?: string): Promise<void> {
+    const { id: ctPaymentId, amountPlanned } = payment;
     const markerKey = `${ctPaymentId}-recurring-job`;
     const lease = await acquireLease(`hook-${ctPaymentId}-recurring-job`);
     if (!lease) throw new Error('The recurring job hook is still in progress.');
@@ -1064,7 +1071,7 @@ export class MoneiPaymentService extends AbstractPaymentService {
       if (!this.ctCartService.isRecurringCart(cart)) return;
       let job = await getRecurringJobByKey(ctPaymentId);
       if (!job) {
-        if (!methodId || !(await readSequence(methodId)))
+        if (!methodId || !(await readSequence(methodId, amountPlanned.currencyCode)))
           throw new Error('The recurring payment has no saved card sequence.');
         if (!(await holdsLease(lease))) throw new Error('The recurring job hook lost its lease.');
         const draft = {
@@ -1154,9 +1161,10 @@ export class MoneiPaymentService extends AbstractPaymentService {
       }
       if (isRecurring && methodId) {
         const frequency = metadata.recurringFrequency;
+        const currency = payment.amountPlanned.currencyCode;
         if (sequenceId) {
-          await saveSequence(methodId, { sequenceId, frequency });
-        } else if (frequency !== undefined || !(await readSequence(methodId))) {
+          await saveSequence(methodId, currency, { sequenceId, frequency });
+        } else if (frequency !== undefined || !(await readSequence(methodId, currency))) {
           throw new Error('MONEI did not return a recurring payment sequence.');
         }
       }

@@ -8,17 +8,20 @@ import { paymentSDK } from '../payment-sdk';
 export const SEQUENCE_CONTAINER = 'monei-sequences';
 
 type CardSequence = { sequenceId: string; frequency?: number };
+type CardSequencesByCurrency = Partial<Record<string, CardSequence>>;
 
-export async function readSequence(paymentMethodId: string): Promise<CardSequence | undefined> {
-  return (await readCustomObject<CardSequence>(SEQUENCE_CONTAINER, paymentMethodId))?.value;
+export async function readSequence(paymentMethodId: string, currency: string): Promise<CardSequence | undefined> {
+  const current = await readCustomObject<CardSequencesByCurrency>(SEQUENCE_CONTAINER, paymentMethodId);
+  return current?.value[currency];
 }
 
-export async function saveSequence(paymentMethodId: string, sequence: CardSequence): Promise<void> {
+export async function saveSequence(paymentMethodId: string, currency: string, sequence: CardSequence): Promise<void> {
   for (let attempt = 1; ; attempt++) {
-    const current = await readCustomObject<CardSequence>(SEQUENCE_CONTAINER, paymentMethodId);
-    if (current) {
+    const current = await readCustomObject<CardSequencesByCurrency>(SEQUENCE_CONTAINER, paymentMethodId);
+    const existing = current?.value[currency];
+    if (existing) {
       const { frequency } = sequence;
-      const currentFrequency = current.value.frequency;
+      const currentFrequency = existing.frequency;
       if (frequency === undefined || (currentFrequency !== undefined && currentFrequency <= frequency)) return;
       if (currentFrequency === undefined && frequency !== 1) {
         throw new Error('The saved card needs a sequence with a one-day minimum to serve its existing orders.');
@@ -26,7 +29,10 @@ export async function saveSequence(paymentMethodId: string, sequence: CardSequen
     }
 
     try {
-      await writeCustomObject(SEQUENCE_CONTAINER, paymentMethodId, current?.version ?? 0, sequence);
+      await writeCustomObject(SEQUENCE_CONTAINER, paymentMethodId, current?.version ?? 0, {
+        ...current?.value,
+        [currency]: sequence,
+      });
       return;
     } catch (error) {
       if (attempt >= 3 || !isCustomObjectCreateConflict(error)) throw error;

@@ -31,6 +31,7 @@ const amount = { centAmount: 100, currencyCode: 'EUR', fractionDigits: 2, type: 
 let app: FastifyInstance;
 let cart: ReturnType<typeof mockGetCartResult>;
 let payment: Payment | undefined;
+let nextPaymentId: string;
 let snapshot: MoneiPayment;
 let savedCard: typeof cardDraft | undefined;
 let job: { id: string } | undefined;
@@ -113,7 +114,8 @@ const server = setupServer(
     const results = cart.paymentInfo?.payments.some(({ id }) => where.includes(id)) ? [cart] : [];
     return HttpResponse.json({ results, count: results.length });
   }),
-  http.post(`${ct}/carts/${cartId}`, async ({ request }) => {
+  http.post(`${ct}/carts/:id`, async ({ request, params }) => {
+    if (params.id !== cart.id) return fail(404, 'ResourceNotFound');
     const body = (await request.json()) as { actions: { payment: { id: string; typeId: 'payment' } }[] };
     cart = { ...cart, paymentInfo: { payments: [...(cart.paymentInfo?.payments ?? []), body.actions[0].payment] } };
     return HttpResponse.json(cart);
@@ -152,12 +154,13 @@ const server = setupServer(
   http.post(`${ct}/payments`, async ({ request }) => {
     const draft = (await request.json()) as PaymentDraft;
     if (payment) return fail(400, 'DuplicateField');
-    payment = { ...draft, id: ctPaymentId, version: 1, transactions: [] } as Payment;
+    payment = { ...draft, id: nextPaymentId, version: 1, transactions: [] } as Payment;
     return HttpResponse.json(payment, { status: 201 });
   }),
-  http.post(`${ct}/payments/${ctPaymentId}`, async ({ request }) => {
+  http.post(`${ct}/payments/:id`, async ({ request, params }) => {
     const { actions, version } = (await request.json()) as { actions: PaymentUpdateAction[]; version: number };
-    if (!payment || version !== payment.version) return fail(409, 'ConcurrentModification');
+    if (!payment || params.id !== payment.id) return fail(404, 'ResourceNotFound');
+    if (version !== payment.version) return fail(409, 'ConcurrentModification');
     payment = updatePayment(actions, payment);
     return HttpResponse.json(payment);
   }),
@@ -216,6 +219,7 @@ beforeEach(() => {
     customLineItems: [],
   };
   payment = undefined;
+  nextPaymentId = ctPaymentId;
   snapshot = {
     id: pspId,
     orderId: ctPaymentId,
@@ -289,7 +293,7 @@ function setRecurringCart() {
 
 function setRenewalCard(sequenceId?: string, frequency?: number) {
   savedCard = cardDraft;
-  if (sequenceId) objects.set(sequenceKey, { version: 1, value: { sequenceId, frequency } });
+  if (sequenceId) objects.set(sequenceKey, { version: 1, value: { EUR: { sequenceId, frequency } } });
 }
 
 function pay(payload: Partial<{ storedPaymentMethodId: string; storePaymentMethod: boolean }> = {}) {
@@ -310,7 +314,7 @@ function renew() {
     method: 'POST',
     url: '/operations/transactions',
     headers: { authorization: 'Bearer checkout-token' },
-    payload: { type: 'Recurring', cartId, paymentMethodId: methodId, checkoutTransactionItemId },
+    payload: { type: 'Recurring', cartId: cart.id, paymentMethodId: methodId, checkoutTransactionItemId },
   });
 }
 
@@ -344,7 +348,7 @@ function expectCharge(state: 'Success' | 'Pending' | 'Failure') {
 it('uses SALE for the recurring first payment under AUTH, saves the card, and creates a keyed job after success', async () => {
   setRecurringCart();
   postJob.mockImplementationOnce((body) => {
-    expect(objects.get(sequenceKey)?.value).toEqual({ sequenceId: 'new-sequence', frequency: 14 });
+    expect(objects.get(sequenceKey)?.value).toEqual({ EUR: { sequenceId: 'new-sequence', frequency: 14 } });
     expect(body).toEqual({
       key: 'c0a00000-0000-4000-8000-000000000004',
       originPayment: { typeId: 'payment', id: ctPaymentId },
@@ -431,17 +435,64 @@ it('reuses a saved card sequence whose minimum is shorter than the new cart inte
   expect(create.mock.calls[0][0]).toHaveProperty('paymentToken', 'example-saved-token');
   expect(create.mock.calls[0][0]).not.toHaveProperty('sequence');
   expect((await callback()).statusCode).toBe(200);
-  expect(objects.get(sequenceKey)).toEqual({ version: 1, value: { sequenceId: 'original-sequence', frequency: 7 } });
+  expect(objects.get(sequenceKey)).toEqual({
+    version: 1,
+    value: { EUR: { sequenceId: 'original-sequence', frequency: 7 } },
+  });
   expect(postJob).toHaveBeenCalledWith(
     expect.objectContaining({ paymentMethod: { typeId: 'payment-method', id: methodId } }),
   );
+});
+
+it('starts a USD sequence for a card with an EUR sequence and uses it for the USD renewal', async () => {
+  setRecurringCart();
+  cart.totalPrice = { ...amount, currencyCode: 'USD' };
+  snapshot = { ...snapshot, currency: 'USD' };
+  setRenewalCard('eur-sequence', 14);
+
+  expect((await pay({ storedPaymentMethodId: methodId })).statusCode).toBe(200);
+  expect(create.mock.calls[0][0]).toMatchObject({
+    currency: 'USD',
+    paymentToken: 'example-saved-token',
+    sequence: { type: 'recurring', recurring: { frequency: 14 } },
+  });
+  expect((await callback()).statusCode).toBe(200);
+  expect(objects.get(sequenceKey)?.value).toEqual({
+    EUR: { sequenceId: 'eur-sequence', frequency: 14 },
+    USD: { sequenceId: 'new-sequence', frequency: 14 },
+  });
+  expect(objects.get(jobMarker)?.value).toEqual({ jobId: 'checkout-job' });
+
+  cart = { ...cart, id: 'c0a00000-0000-4000-8000-000000000007', paymentInfo: undefined };
+  payment = undefined;
+  nextPaymentId = 'c0a00000-0000-4000-8000-000000000008';
+  charge.mockImplementationOnce((sequence, { orderId, amount, metadata }) =>
+    HttpResponse.json({
+      ...snapshot,
+      id: 'monei-usd-renewal',
+      currency: sequence === 'new-sequence' ? 'USD' : 'EUR',
+      orderId,
+      amount,
+      metadata,
+    }),
+  );
+
+  const renewal = await renew();
+  expect(charge).toHaveBeenCalledExactlyOnceWith('new-sequence', expect.objectContaining({ amount: 100 }));
+  expect(renewal.json()).toEqual({
+    paymentId: 'c0a00000-0000-4000-8000-000000000008',
+    transactionStatus: { state: 'Completed', errors: [] },
+  });
 });
 
 it('sends a saved token with a shorter sequence and replaces the mapping before creating the job', async () => {
   setRecurringCart();
   setRenewalCard('original-sequence', 28);
   postJob.mockImplementationOnce(() => {
-    expect(objects.get(sequenceKey)).toEqual({ version: 2, value: { sequenceId: 'new-sequence', frequency: 14 } });
+    expect(objects.get(sequenceKey)).toEqual({
+      version: 2,
+      value: { EUR: { sequenceId: 'new-sequence', frequency: 14 } },
+    });
     return HttpResponse.json({ id: 'checkout-job' }, { status: 201 });
   });
 
@@ -464,7 +515,10 @@ it('replaces an older mapping with a one-day minimum when its frequency is unkno
     sequence: { type: 'recurring', recurring: { frequency: 1 } },
   });
   expect((await callback()).statusCode).toBe(200);
-  expect(objects.get(sequenceKey)).toEqual({ version: 2, value: { sequenceId: 'new-sequence', frequency: 1 } });
+  expect(objects.get(sequenceKey)).toEqual({
+    version: 2,
+    value: { EUR: { sequenceId: 'new-sequence', frequency: 1 } },
+  });
 });
 
 it('keeps the shorter sequence when a different checkout updates the mapping during a callback', async () => {
@@ -472,7 +526,7 @@ it('keeps the shorter sequence when a different checkout updates the mapping dur
   setRenewalCard('original-sequence', 28);
   storeObject.mockImplementation((draft) => {
     if (draft.container === 'monei-sequences' && draft.key === methodId && draft.version === 1) {
-      objects.set(sequenceKey, { version: 2, value: { sequenceId: 'weekly-sequence', frequency: 7 } });
+      objects.set(sequenceKey, { version: 2, value: { EUR: { sequenceId: 'weekly-sequence', frequency: 7 } } });
       return fail(409, 'ConcurrentModification');
     }
     return writeObject(draft);
@@ -480,7 +534,10 @@ it('keeps the shorter sequence when a different checkout updates the mapping dur
 
   expect((await pay({ storedPaymentMethodId: methodId })).statusCode).toBe(200);
   expect((await callback()).statusCode).toBe(200);
-  expect(objects.get(sequenceKey)).toEqual({ version: 2, value: { sequenceId: 'weekly-sequence', frequency: 7 } });
+  expect(objects.get(sequenceKey)).toEqual({
+    version: 2,
+    value: { EUR: { sequenceId: 'weekly-sequence', frequency: 7 } },
+  });
   expect(objects.get(jobMarker)?.value).toEqual({ jobId: 'checkout-job' });
 });
 
