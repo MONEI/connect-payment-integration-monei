@@ -88,6 +88,13 @@ const server = setupServer(
   http.get('https://session.example.test/project/sessions/shopper', () =>
     HttpResponse.json({ state: 'ACTIVE', activeCart: { cartRef: { id: cartId } } }),
   ),
+  http.get('https://session.example.test/project/sessions/checkout-shopper', () =>
+    HttpResponse.json({
+      state: 'ACTIVE',
+      activeCart: { cartRef: { id: cartId } },
+      metadata: { checkoutTransactionItemId },
+    }),
+  ),
   http.get(`${ct}/carts/:id`, ({ request, params }) => {
     if (params.id !== cart.id) return fail(404, 'ResourceNotFound');
     const expansions = new URL(request.url).searchParams.getAll('expand');
@@ -296,11 +303,14 @@ function setRenewalCard(sequenceId?: string, frequency?: number) {
   if (sequenceId) objects.set(sequenceKey, { version: 1, value: { EUR: { sequenceId, frequency } } });
 }
 
-function pay(payload: Partial<{ storedPaymentMethodId: string; storePaymentMethod: boolean }> = {}) {
+function pay(
+  payload: Partial<{ storedPaymentMethodId: string; storePaymentMethod: boolean }> = {},
+  sessionId = 'shopper',
+) {
   return app.inject({
     method: 'POST',
     url: '/payments',
-    headers: { 'x-session-id': 'shopper' },
+    headers: { 'x-session-id': sessionId },
     payload: { method: 'card', ...payload },
   });
 }
@@ -345,14 +355,14 @@ function expectCharge(state: 'Success' | 'Pending' | 'Failure') {
   });
 }
 
-it('uses SALE for the recurring first payment under AUTH, saves the card, and creates a keyed job after success', async () => {
+it('uses SALE for the first recurring Checkout payment under AUTH, saves the card, and creates a keyed job after success', async () => {
   setRecurringCart();
   postJob.mockImplementationOnce((body) => {
     expect(objects.get(sequenceKey)?.value).toEqual({ EUR: { sequenceId: 'new-sequence', frequency: 14 } });
     expect(body).toEqual({
       key: 'c0a00000-0000-4000-8000-000000000004',
-      originPayment: { typeId: 'payment', id: ctPaymentId },
-      paymentMethod: { typeId: 'payment-method', id: methodId },
+      originPayment: { typeId: 'payment', id: 'c0a00000-0000-4000-8000-000000000004' },
+      paymentMethod: { typeId: 'payment-method', id: 'c0a00000-0000-4000-8000-000000000003' },
       status: { state: 'Initial' },
     });
     job = { id: 'checkout-job' };
@@ -360,7 +370,7 @@ it('uses SALE for the recurring first payment under AUTH, saves the card, and cr
   });
 
   expect((await getPaymentConfig()).json()).toMatchObject({ methods: [{ method: 'card', transactionType: 'SALE' }] });
-  expect((await pay()).statusCode).toBe(200);
+  expect((await pay({}, 'checkout-shopper')).statusCode).toBe(200);
   expect(create.mock.calls[0][0]).toMatchObject({
     transactionType: 'SALE',
     sequence: { type: 'recurring', recurring: { frequency: 14 } },
@@ -374,6 +384,15 @@ it('uses SALE for the recurring first payment under AUTH, saves the card, and cr
   expect((await callback()).statusCode).toBe(200);
   expect(getJob).toHaveBeenCalledTimes(1);
   expect(postJob).toHaveBeenCalledTimes(1);
+});
+
+it('saves the card sequence for a storefront recurring payment without creating a Checkout job', async () => {
+  setRecurringCart();
+
+  expect((await pay()).statusCode).toBe(200);
+  expect((await callback()).statusCode).toBe(200);
+  expect(objects.get(sequenceKey)?.value).toEqual({ EUR: { sequenceId: 'new-sequence', frequency: 14 } });
+  expect(postJob).not.toHaveBeenCalled();
 });
 
 it('keeps AUTH for an ordinary card payment without recurring parameters or a forced save', async () => {
@@ -397,7 +416,7 @@ it('recovers the job by key after losing the marker write', async () => {
       : writeObject(draft),
   );
 
-  expect((await pay()).statusCode).toBe(200);
+  expect((await pay({}, 'checkout-shopper')).statusCode).toBe(200);
   expect((await callback()).statusCode).toBe(500);
   expect(objects.has(jobMarker)).toBe(false);
   expect((await callback()).statusCode).toBe(200);
@@ -412,7 +431,7 @@ it('recovers when a keyed POST reports a duplicate after the first lookup missed
     return fail(400, 'DuplicateFieldWithConflictingResource');
   });
 
-  expect((await pay()).statusCode).toBe(200);
+  expect((await pay({}, 'checkout-shopper')).statusCode).toBe(200);
   expect((await callback()).statusCode).toBe(200);
   expect(objects.get(jobMarker)?.value).toEqual({ jobId: 'racing-job' });
 });
@@ -421,7 +440,7 @@ it('returns 500 if the Checkout job POST fails and no job can be found', async (
   setRecurringCart();
   postJob.mockReturnValueOnce(fail(503, 'General'));
 
-  expect((await pay()).statusCode).toBe(200);
+  expect((await pay({}, 'checkout-shopper')).statusCode).toBe(200);
   expect((await callback()).statusCode).toBe(500);
   expect(getJob).toHaveBeenCalledTimes(2);
   expect(objects.has(jobMarker)).toBe(false);
@@ -431,7 +450,7 @@ it('reuses a saved card sequence whose minimum is shorter than the new cart inte
   setRecurringCart();
   setRenewalCard('original-sequence', 7);
 
-  expect((await pay({ storedPaymentMethodId: methodId })).statusCode).toBe(200);
+  expect((await pay({ storedPaymentMethodId: methodId }, 'checkout-shopper')).statusCode).toBe(200);
   expect(create.mock.calls[0][0]).toHaveProperty('paymentToken', 'example-saved-token');
   expect(create.mock.calls[0][0]).not.toHaveProperty('sequence');
   expect((await callback()).statusCode).toBe(200);
@@ -450,7 +469,7 @@ it('starts a USD sequence for a card with an EUR sequence and uses it for the US
   snapshot = { ...snapshot, currency: 'USD' };
   setRenewalCard('eur-sequence', 14);
 
-  expect((await pay({ storedPaymentMethodId: methodId })).statusCode).toBe(200);
+  expect((await pay({ storedPaymentMethodId: methodId }, 'checkout-shopper')).statusCode).toBe(200);
   expect(create.mock.calls[0][0]).toMatchObject({
     currency: 'USD',
     paymentToken: 'example-saved-token',
@@ -496,7 +515,7 @@ it('sends a saved token with a shorter sequence and replaces the mapping before 
     return HttpResponse.json({ id: 'checkout-job' }, { status: 201 });
   });
 
-  expect((await pay({ storedPaymentMethodId: methodId })).statusCode).toBe(200);
+  expect((await pay({ storedPaymentMethodId: methodId }, 'checkout-shopper')).statusCode).toBe(200);
   expect(create.mock.calls[0][0]).toMatchObject({
     paymentToken: 'example-saved-token',
     sequence: { type: 'recurring', recurring: { frequency: 14 } },
@@ -532,7 +551,7 @@ it('keeps the shorter sequence when a different checkout updates the mapping dur
     return writeObject(draft);
   });
 
-  expect((await pay({ storedPaymentMethodId: methodId })).statusCode).toBe(200);
+  expect((await pay({ storedPaymentMethodId: methodId }, 'checkout-shopper')).statusCode).toBe(200);
   expect((await callback()).statusCode).toBe(200);
   expect(objects.get(sequenceKey)).toEqual({
     version: 2,

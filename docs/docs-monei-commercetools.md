@@ -91,7 +91,7 @@ After deployment, follow the commercetools instructions to add the connector as 
 
 ### Recurring payments
 
-Enable recurring orders in Checkout and turn on saved cards in the connector. The first successful payment for a recurring cart saves the card and creates a Checkout job. Checkout schedules subsequent charges.
+Enable recurring orders in Checkout and turn on saved cards in the connector. The first successful Checkout payment for a recurring cart saves the card and creates a Checkout job. Checkout schedules subsequent charges.
 
 A buyer can remove the card after the merchant cancels the recurring orders that use it and removes the `monei-sequences` Custom Object keyed by the commercetools PaymentMethod ID. One card can serve multiple orders.
 

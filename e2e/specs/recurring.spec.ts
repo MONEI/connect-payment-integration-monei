@@ -13,7 +13,7 @@ import {
 import { expectCartPayments, expectTransactions, row, test, type Checkout } from '../utils/ct';
 
 test(
-  'a recurring cart starts a Checkout job and the processor charges its saved card for a renewal',
+  'an enabler payment saves a card for recurring charges without creating a Checkout job',
   { tag: '@sale' },
   async ({ ct, page }) => {
     test.setTimeout(240_000);
@@ -49,23 +49,31 @@ test(
     await expectPaymentResult(page, first, 'successful');
     await expectTransactions(ct, first, [row('Charge', 'Success')]);
 
-    type Job = { key: string; originPayment: { id: string }; paymentMethod: { id: string } };
-    const lookup = () =>
-      ifPresent(() =>
-        ct.checkout<Job>(
-          'Read Checkout recurring payment job',
-          `/recurring-payment-jobs/key=${first.paymentReference}`,
-        ),
-      ) as Promise<Job | undefined>;
+    const savedCardsQuery = new URLSearchParams({
+      where: `customer(id="${customer.id}") and paymentInterface="monei"`,
+    });
+    let paymentMethodId: string | undefined;
     await expect
-      .poll(async () => (await lookup())?.key, {
-        message: 'The signed callback created the job with the origin payment id as its key',
-        timeout: 60_000,
-      })
-      .toBe(first.paymentReference);
-    const job = await lookup();
-    if (!job) throw new Error('Checkout no longer returned the recurring payment job.');
-    expect(job.originPayment.id).toBe(first.paymentReference);
+      .poll(
+        async () => {
+          const { results } = await ct.platform<{ results: { id: string }[] }>(
+            'Find the recurring shopper’s saved cards',
+            `/payment-methods?${savedCardsQuery}`,
+          );
+          if (results.length !== 1) return false;
+          paymentMethodId = results[0].id;
+          const sequence = await ifPresent(() =>
+            ct.platform(
+              'Read the recurring card sequence',
+              `/custom-objects/monei-sequences/${paymentMethodId}`,
+            ),
+          );
+          return Boolean(sequence);
+        },
+        { message: 'The callback saved a recurring card sequence', timeout: 60_000 },
+      )
+      .toBe(true);
+    if (!paymentMethodId) throw new Error('The recurring shopper’s saved card is missing.');
 
     const renewal: Checkout = {
       ...(await createCheckout(ct, shopper, 'sale', 'recurring-renewal')),
@@ -75,7 +83,7 @@ test(
       type: 'Recurring',
       cartId: renewal.cartId,
       checkoutTransactionItemId: randomUUID(),
-      paymentMethodId: job.paymentMethod.id,
+      paymentMethodId,
     } as const;
 
     const result = await ct.createTransaction(renewal.processorUrl, draft);
@@ -88,5 +96,11 @@ test(
     await expectTransactions(ct, ref, [row('Charge', 'Success')]);
     await expectCartPayments(ct, renewal, [ref]);
     expect(await ct.createTransaction(renewal.processorUrl, draft)).toEqual(result);
+    await expect(
+      ct.checkout(
+        'Read Checkout recurring payment job',
+        `/recurring-payment-jobs/key=${first.paymentReference}`,
+      ),
+    ).rejects.toMatchObject({ status: 404 });
   },
 );
