@@ -412,7 +412,7 @@ it('recovers the job by key after losing the marker write', async () => {
     draft.container === 'monei-hooks' &&
     !objects.has(jobMarker) &&
     getJob.mock.calls.length === 1
-      ? fail(503, 'General')
+      ? fail(500, 'General')
       : writeObject(draft),
   );
 
