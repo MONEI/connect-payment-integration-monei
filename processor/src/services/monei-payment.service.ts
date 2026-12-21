@@ -659,10 +659,11 @@ export class MoneiPaymentService extends AbstractPaymentService {
         throw new PaymentCreateError(409, 'nothing_to_pay', 'There is nothing left to pay.');
       });
       if (moneiOptions.signal.aborted) throw unknownStatus();
+      const checkoutTransactionItemId = getCheckoutTransactionItemIdFromContext();
       const ctPayment = await this.ctPaymentService.createPayment({
         amountPlanned,
         paymentMethodInfo: { paymentInterface: MONEI_PAYMENT_INTERFACE, method: data.method },
-        checkoutTransactionItemId: getCheckoutTransactionItemIdFromContext(),
+        checkoutTransactionItemId,
         ...(ctCart.customerId && { customer: { typeId: 'customer', id: ctCart.customerId } }),
         ...(!ctCart.customerId && ctCart.anonymousId && { anonymousId: ctCart.anonymousId }),
       });
@@ -694,7 +695,13 @@ export class MoneiPaymentService extends AbstractPaymentService {
         ...(frequency !== undefined && { sequence: { type: 'recurring', recurring: { frequency } } }),
         metadata: {
           ...request.metadata,
-          ...(isRecurring && { recurringFirstPayment: true, storedPaymentMethodId, recurringFrequency: frequency }),
+          ...(isRecurring && {
+            recurringFirstPayment: true,
+            storedPaymentMethodId,
+            recurringFrequency: frequency,
+            // The MONEI callback has no Checkout session.
+            checkoutTransactionItemId,
+          }),
         },
       };
       const type = transactionType === 'AUTH' ? 'Authorization' : 'Charge';
@@ -1040,7 +1047,11 @@ export class MoneiPaymentService extends AbstractPaymentService {
         );
       } else {
         const methodId = await this.saveCardAfterSuccess(moneiPayment, result.payment, metadata);
-        if (moneiPayment.status === 'SUCCEEDED' && metadata?.recurringFirstPayment === true) {
+        if (
+          moneiPayment.status === 'SUCCEEDED' &&
+          metadata?.recurringFirstPayment === true &&
+          metadata.checkoutTransactionItemId
+        ) {
           await this.createRecurringJobAfterSuccess(result.payment, methodId);
         }
       }
