@@ -67,3 +67,15 @@ jobs:
       MONEI_TEST_PK_KEY: ${{ secrets.MONEI_TEST_PK_KEY }}
       MONEI_TEST_MK_KEY: ${{ secrets.MONEI_TEST_MK_KEY }}
       MONEI_TEST_SIGNING_SECRET: ${{ secrets.MONEI_TEST_SIGNING_SECRET }}
+
+  ci:
+    # Single aggregate status for the branch ruleset's required "CI" check.
+    name: CI
+    if: always()
+    needs: [verify, e2e]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All jobs passed
+        run: |
+          [ "${{ needs.verify.result }}" = "success" ] \
+            && { [ "${{ needs.e2e.result }}" = "success" ] || [ "${{ needs.e2e.result }}" = "skipped" ]; }
