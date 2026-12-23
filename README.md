@@ -161,7 +161,7 @@ Run `commercetools connect connectorstaged preview` with `--key monei`, a `--dep
 
 Use the Node.js version in [`.nvmrc`](./.nvmrc). Run `npm ci` in `processor/`, `enabler/` and `events/`. Run `make test`, `make lint` and `make build` from the repository root.
 
-The end-to-end suite runs a local storefront against a commercetools test project and the MONEI sandbox. The hosted profile covers card 3DS and retrying after leaving the hosted page. The e2e MONEI account does not offer MB WAY or Multibanco, so both specs skip. The `v2` callback spec requires a scoped test key and its signing secret. The suite checks wallet rendering only. GitHub Actions uses the same suite. Verification of this version in GitHub Actions and with a Connect deployment is pending.
+The end-to-end suite runs a local storefront against a commercetools test project and the MONEI sandbox. The hosted profile covers card 3DS and retrying after leaving the hosted page. The e2e MONEI account does not offer MB WAY or Multibanco, so both specs skip. The `v2` callback spec requires a scoped test key and its signing secret. The suite checks wallet rendering only. GitHub Actions runs the same suite only on release pull requests: a branch of this repository with a name that starts with `release`, for example `release-1.0.0`. To run it on another branch, start the **E2E** workflow by hand. Verification of this version in GitHub Actions and with a Connect deployment is pending.
 
 Follow the setup and cleanup instructions to run `make e2e-start`, `make e2e` and `make e2e-stop`. [End-to-end tests](./e2e/README.md)
 

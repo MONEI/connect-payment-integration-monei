@@ -49,12 +49,12 @@ jobs:
       - name: Lint
         run: npm run lint
 
-  # Fork and Dependabot pull requests run without repository secrets.
+  # Only release pull requests (branch release-X.Y.Z). Fork pull requests get no secrets.
   e2e:
     if: >-
       github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
-      && github.actor != 'dependabot[bot]'
+      && startsWith(github.head_ref, 'release')
     needs: verify
     uses: ./.github/workflows/e2e.yaml
     secrets:
